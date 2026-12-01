@@ -1,43 +1,63 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
 const Sequelize = require('sequelize');
-const process = require('process');
-const basename = path.basename(__filename);
+const pg = require('pg');
+const config = require('../config/database');
+
+// Static dependencies allow serverless bundlers to trace every model and the dialect.
+const modelFactories = [
+  require('./addon'),
+  require('./auth_session'),
+  require('./category'),
+  require('./change_subscribe'),
+  require('./discount'),
+  require('./master_raw_material'),
+  require('./master_shift'),
+  require('./merchant'),
+  require('./merchant_user'),
+  require('./product'),
+  require('./purchase_merchant'),
+  require('./purchase_merchant_item'),
+  require('./purchase_warehouse'),
+  require('./purchase_warehouse_item'),
+  require('./raw_material_store'),
+  require('./raw_material_store_history'),
+  require('./raw_material_warehouse'),
+  require('./raw_material_warehouse_history'),
+  require('./receipt'),
+  require('./role'),
+  require('./role_user'),
+  require('./shift_schedule'),
+  require('./subscribe'),
+  require('./subscribe_exist'),
+  require('./subscription_payment'),
+  require('./tax'),
+  require('./transaction'),
+  require('./transaction_discount'),
+  require('./transaction_product'),
+  require('./transaction_product_addon'),
+  require('./transaction_summary'),
+  require('./transaction_summary_payment'),
+  require('./transaction_tax'),
+  require('./user'),
+  require('./user_detail'),
+  require('./user_password_reset'),
+  require('./user_subscribe_exist'),
+];
 const env = process.env.NODE_ENV || 'development';
-const config = require(__dirname + '/../config/database.js')[env];
+const settings = { ...config[env], dialectModule: pg };
+const sequelize = settings.use_env_variable
+  ? new Sequelize(process.env[settings.use_env_variable], settings)
+  : new Sequelize(settings.database, settings.username, settings.password, settings);
 const db = {};
-
-let sequelize;
-if (config.use_env_variable) {
-  sequelize = new Sequelize(process.env[config.use_env_variable], config);
-} else {
-  sequelize = new Sequelize(config.database, config.username, config.password, config);
+for (const factory of modelFactories) {
+  const model = factory(sequelize, Sequelize.DataTypes);
+  db[model.name] = model;
 }
-
-fs
-  .readdirSync(__dirname)
-  .filter(file => {
-    return (
-      file.indexOf('.') !== 0 &&
-      file !== basename &&
-      file.slice(-3) === '.js' &&
-      file.indexOf('.test.js') === -1
-    );
-  })
-  .forEach(file => {
-    const model = require(path.join(__dirname, file))(sequelize, Sequelize.DataTypes);
-    db[model.name] = model;
-  });
-
-Object.keys(db).forEach(modelName => {
-  if (db[modelName].associate) {
-    db[modelName].associate(db);
-  }
-});
+for (const model of Object.values(db)) {
+  if (model.associate) model.associate(db);
+}
 
 db.sequelize = sequelize;
 db.Sequelize = Sequelize;
-
 module.exports = db;
