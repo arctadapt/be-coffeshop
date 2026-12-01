@@ -1,8 +1,10 @@
 const crypto = require('node:crypto');
+const { integrationEnabled } = require('./integrationAvailability');
 const { midtransConfig } = require('../config/midtrans');
 const orderPattern = /^[A-Za-z0-9_-]{1,50}$/;
 const gatewayError = () => Object.assign(new Error('Payment gateway unavailable'), { status: 503 });
 function isValidSignature(notification = {}, env = process.env) {
+  if (!integrationEnabled('midtrans', env)) return false;
   const { order_id, status_code, gross_amount, signature_key } = notification || {};
   if (!env.MIDTRANS_SERVER_KEY || typeof order_id !== 'string' || !orderPattern.test(order_id) ||
       !['string', 'number'].includes(typeof status_code) || !/^\d{3}$/.test(String(status_code)) ||

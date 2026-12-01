@@ -1,5 +1,7 @@
+const { assertIntegrationEnabled } = require('../utils/integrationAvailability');
 // Resolve configuration only when needed, so offline tests require no keys.
 function midtransConfig(env = process.env) {
+  assertIntegrationEnabled('midtrans', env);
   const production = env.MIDTRANS_ENV === 'production';
   if (!env.MIDTRANS_SERVER_KEY || !env.MIDTRANS_SERVER_KEY.trim()) throw new Error('Midtrans is not configured');
   return {

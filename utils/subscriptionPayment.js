@@ -2,6 +2,7 @@ const { user, subscribe, subscribe_exist, user_subscribe_exist, subscription_pay
 const { Op } = require('sequelize');
 const { randomUUID } = require('node:crypto');
 const { dbTransaction } = require('./db');
+const { assertIntegrationEnabled } = require('./integrationAvailability');
 const { createTransaction, getTransactionStatus } = require('./midtrans');
 const { OPEN, planSnapshot, assertPlanChange, nextEntitlement, verifiedState, paymentDecision } = require('./subscriptionRules');
 const { conflict } = require('./masterData');
@@ -47,6 +48,7 @@ async function updateReserved(id, values) {
   });
 }
 async function createCheckout(account, planId) {
+  assertIntegrationEnabled('midtrans');
   const { existing, attempt, payload } = await reserveCheckout(account, planId);
   if (existing) return checkoutResponse(existing);
   let gateway;
@@ -63,6 +65,7 @@ async function createCheckout(account, planId) {
 }
 
 async function processNotification(orderId) {
+  assertIntegrationEnabled('midtrans');
   const found = await subscription_payment.findOne({ where: { order_id: orderId } });
   if (!found) throw notFound();
   const remote = await getTransactionStatus(orderId);
@@ -94,6 +97,7 @@ async function listCheckouts(account) {
   return subscription_payment.findAll({ where: { subscribe_exist_id: { [Op.in]: links.map(link => link.subscribe_exist_id) } }, attributes: ['order_id', 'subscribe_id', 'gross_amount', 'status', 'applied_at', 'createdAt'], order: [['createdAt', 'DESC']], limit: 50 });
 }
 async function reconcileCheckout(account, orderId) {
+  assertIntegrationEnabled('midtrans');
   const attempt = await subscription_payment.findOne({ where: { order_id: orderId } });
   if (!attempt || !await user_subscribe_exist.findOne({ where: { user_id: account.id, subscribe_exist_id: attempt.subscribe_exist_id } })) throw notFound();
   return processNotification(orderId);

@@ -1,3 +1,5 @@
+const { integrationEnabled } = require('./integrationAvailability');
+
 const REQUIRED = [
   'DB_USER',
   'DB_PASS',
@@ -8,13 +10,8 @@ const REQUIRED = [
   'JWT_REFRESH_SECRET',
 ];
 
-const REQUIRED_IN_PRODUCTION = [
-  'MAIL_FROM_ADDRESS',
-  'MAIL_FROM_NAME',
-  'MIDTRANS_SERVER_KEY',
-  'MIDTRANS_CLIENT_KEY',
-  'RESET_PASSWORD_URL',
-];
+const MAIL_REQUIRED = ['MAIL_FROM_ADDRESS', 'MAIL_FROM_NAME', 'RESET_PASSWORD_URL'];
+const MIDTRANS_REQUIRED = ['MIDTRANS_SERVER_KEY', 'MIDTRANS_CLIENT_KEY'];
 
 const MIN_SECRET_LENGTH = 32;
 const PLACEHOLDER_PATTERN = /^fill_with_/i;
@@ -22,12 +19,16 @@ const PLACEHOLDER_PATTERN = /^fill_with_/i;
 const validateEnv = (env = process.env) => {
   const isProduction = env.NODE_ENV === 'production';
   const required = isProduction
-    ? [...REQUIRED, ...REQUIRED_IN_PRODUCTION, ...(env.MAIL_MAILER === 'resend' ? ['RESEND_API_KEY'] : ['MAIL_HOST', 'MAIL_PORT', 'MAIL_USERNAME', 'MAIL_PASSWORD'])]
+    ? [...REQUIRED, ...(integrationEnabled('mail', env) ? [...MAIL_REQUIRED, ...(env.MAIL_MAILER === 'resend' ? ['RESEND_API_KEY'] : ['MAIL_HOST', 'MAIL_PORT', 'MAIL_USERNAME', 'MAIL_PASSWORD'])] : []), ...(integrationEnabled('midtrans', env) ? MIDTRANS_REQUIRED : [])]
     : REQUIRED;
 
   const errors = required
     .filter((key) => !env[key] || !String(env[key]).trim())
     .map((key) => `${key} is required`);
+
+  for (const key of ['MAIL_ENABLED', 'MIDTRANS_ENABLED']) {
+    if (env[key] !== undefined && !['true', 'false'].includes(env[key])) errors.push(`${key} must be true or false`);
+  }
 
   ['JWT_SECRET', 'JWT_REFRESH_SECRET'].forEach((key) => {
     const value = env[key];

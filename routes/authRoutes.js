@@ -1,4 +1,7 @@
 const limits = require('../middleware/rateLimitMiddleware');
+const { requireIntegration } = require('../utils/integrationAvailability');
+const requireMail = requireIntegration('mail');
+const requireMidtrans = requireIntegration('midtrans');
 const { authenticateJWT, authorize } = require('../middleware/authMiddleware');
 const { upload } = require('../middleware/upload');
 const authController = require('../controllers/authController');
@@ -28,14 +31,16 @@ module.exports = (express) => {
   routes.delete('/logout', authenticateJWT, authController.logout);
   routes.post(
     '/forgot-password',
+    requireMail,
     limits.recoveryLimiter,
     limits.recoveryAccountLimiter,
     forgotPasswordValidation,
     authController.forgotPassword
   );
-  routes.get('/validate-token/:token', limits.recoveryLimiter, authController.validateToken);
+  routes.get('/validate-token/:token', requireMail, limits.recoveryLimiter, authController.validateToken);
   routes.post(
     '/check-token-pin/:token',
+    requireMail,
     limits.recoveryLimiter,
     limits.otpLimiter,
     verifyOtpValidation,
@@ -43,14 +48,16 @@ module.exports = (express) => {
   );
   routes.post(
     '/reset-password/:token',
+    requireMail,
     limits.recoveryLimiter,
     limits.otpLimiter,
     resetPasswordValidation,
     authController.resetPassword
   );
-  routes.post('/midtrans/callback', authController.midtransCallback);
+  routes.post('/midtrans/callback', requireMidtrans, authController.midtransCallback);
   routes.put(
     '/update-subscribe',
+    requireMidtrans,
     authenticateJWT,
     authorize(['Owner']),
     limits.subscriptionLimiter,
@@ -58,7 +65,7 @@ module.exports = (express) => {
     authController.updateSelectionSubscribe
   )
   routes.get('/subscription-payment', authenticateJWT, authorize(['Owner']), authController.listSubscriptionPayments);
-  routes.post('/subscription-payment/:orderId/reconcile', authenticateJWT, authorize(['Owner']), limits.subscriptionLimiter, authController.reconcileSubscription);
+  routes.post('/subscription-payment/:orderId/reconcile', requireMidtrans, authenticateJWT, authorize(['Owner']), limits.subscriptionLimiter, authController.reconcileSubscription);
   routes.get(
     '/refresh-profile',
     limits.refreshLimiter,

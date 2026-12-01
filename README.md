@@ -22,3 +22,7 @@ Vercel detects the exported Express app in `app.js`. Configure the separate Coff
 ## Attribution
 
 Original project metadata and license designation are preserved in `package.json`. This revision retains the existing backend architecture and implements a security and reliability refactor. Do not assume production readiness from offline tests alone.
+
+## Optional provider availability
+
+`MAIL_ENABLED=false` and `MIDTRANS_ENABLED=false` explicitly disable the corresponding integrations and return HTTP 503 on their operation routes. No reset email or payment attempt is created in these modes. Default behavior stays enabled, and production startup requires provider credentials whenever an integration is enabled. The customer-facing catalog can be hosted without payment or email providers; this does not make real checkout available.

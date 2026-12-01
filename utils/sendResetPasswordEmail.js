@@ -1,3 +1,4 @@
+const { assertIntegrationEnabled } = require('./integrationAvailability');
 const escapeHtml = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 function message(to, otp, resetUrl, env = process.env) {
   const url = new URL(resetUrl);
@@ -7,6 +8,7 @@ function message(to, otp, resetUrl, env = process.env) {
   return { from: `${String(env.MAIL_FROM_NAME || 'Coffee Shop').replace(/[\r\n"<>]/g, '')} <${env.MAIL_FROM_ADDRESS}>`, to, subject: 'Reset Password OTP', text: `Kode OTP: ${otp}\nReset password: ${url.href}\nBerlaku 1 jam.`, html: `<p>Kode OTP: <b>${escapeHtml(otp)}</b></p><p><a href="${safe}">Reset password</a></p><p>Berlaku 1 jam.</p>` };
 }
 async function sendResetPasswordEmail(toEmail, otp, resetUrl, { env = process.env, fetcher = globalThis.fetch, transportFactory } = {}) {
+  assertIntegrationEnabled('mail', env);
   const mail = message(toEmail, otp, resetUrl, env);
   if (env.MAIL_MAILER === 'resend') {
     if (!env.RESEND_API_KEY) throw new Error('Email service not configured');
