@@ -1,0 +1,1 @@
+module.exports = { globalSetup: './tests/setup/setup.js', globalTeardown: './tests/setup/teardown.js', testEnvironment: 'node', testMatch: ['<rootDir>/tests/integration/**/*.test.js'], maxWorkers: 1, testTimeout: 20000 };

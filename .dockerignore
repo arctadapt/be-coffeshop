@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.git
+.env
+.env.*
+!.env.example
+.vercel
+**/.vercel
+web/dist
+web/test-results
+web/playwright-report
+public/uploads
+*.log
+docs/frontend

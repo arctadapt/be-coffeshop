@@ -1,0 +1,9 @@
+version: '2.2'
+
+services:
+  coffee-shop:
+    build: .
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001

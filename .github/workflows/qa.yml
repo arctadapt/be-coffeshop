@@ -1,0 +1,46 @@
+name: Coffee Shop backend QA
+'on':
+  push: null
+  pull_request: null
+  workflow_dispatch: null
+permissions:
+  contents: read
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: coffee_ci
+          POSTGRES_PASSWORD: ci_only_fixture
+          POSTGRES_DB: coffee_ci_test
+        ports:
+        - 5432:5432
+        options: --health-cmd 'pg_isready -U coffee_ci -d coffee_ci_test' --health-interval
+          5s --health-timeout 5s --health-retries 10
+    env:
+      NODE_ENV: test
+      DB_USER: coffee_ci
+      DB_PASS: ci_only_fixture
+      DB_NAME: coffee_unused
+      DB_NAME_TEST: coffee_ci_test
+      DB_HOST: localhost
+      DB_PORT: '5432'
+      DB_SSL: 'false'
+      JWT_SECRET: ci_fixture_access_secret_not_for_deployment
+      JWT_REFRESH_SECRET: ci_fixture_refresh_secret_not_for_deployment
+      MIDTRANS_ENV: sandbox
+      ALLOW_TEST_DATABASE_RESET: 'yes'
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - run: if [ -f package-lock.json ]; then npm ci; else npm install --no-audit --no-fund;
+        fi
+    - run: npm run check
+    - run: npm run lint
+    - run: npm test
+    - run: npx --no-install sequelize-cli db:migrate --env test
+    - run: npm run test:integration
