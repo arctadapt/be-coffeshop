@@ -14,6 +14,7 @@ const purchaseWarehouseRoutes = require("./purchaseWarehouseRoutes");
 const taxRoutes = require("./taxRoutes");
 const subscribeRoute = require("./subscribeRoute");
 const menuRoutes = require("./menuRoutes");
+const diningTableRoutes = require("./diningTableRoutes");
 const financeRoutes = require("./financeRoutes");
 
 module.exports = (express) => {
@@ -36,6 +37,7 @@ module.exports = (express) => {
   routes.use("/subscription", subscribeRoute(express));
   routes.use("/finance", financeRoutes(express));
   routes.use("/menu", menuRoutes(express));
+  routes.use("/dining-tables", diningTableRoutes(express));
 
   return routes;
 };
