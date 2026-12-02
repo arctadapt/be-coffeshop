@@ -29,6 +29,7 @@ module.exports=express=>{
   router.post('/shifts/:id/recover',pinSession,pinBranch,pos.recoverShift);
   router.get('/catalog',pos.orderDrafts.catalog);
   router.get('/orders',pos.orderDrafts.list);
+  router.post('/orders/quote',pos.orderDrafts.quote);
   router.post('/orders',pos.orderDrafts.create);
   router.get('/orders/:id',pos.orderDrafts.detail);
   router.put('/orders/:id',pos.orderDrafts.update);
