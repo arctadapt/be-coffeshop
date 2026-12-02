@@ -48,6 +48,7 @@ async function ledger(f,method,kind,amount){
 }
 const oldFlag=process.env.POS_FOUNDATION_ENABLED,oldPepper=process.env.POS_PIN_PEPPER;
 beforeAll(()=>{process.env.POS_FOUNDATION_ENABLED='true';process.env.POS_PIN_PEPPER='fixture-only-pepper-never-used-in-prod';});
+beforeEach(async()=>{require('../setup/guard').assertTestDatabase();await db.sequelize.query('TRUNCATE TABLE request_rate_limits');});
 afterAll(async()=>{if(oldFlag===undefined)delete process.env.POS_FOUNDATION_ENABLED;else process.env.POS_FOUNDATION_ENABLED=oldFlag;if(oldPepper===undefined)delete process.env.POS_PIN_PEPPER;else process.env.POS_PIN_PEPPER=oldPepper;await db.sequelize.close();});
 test('blind declaration freezes cash movement; revisions append and final snapshot requires PIN plus reason',async()=>{
  const f=await openedFixture();
@@ -300,6 +301,7 @@ test('confirmed closing queues partial order and successor receives only new pay
  expect(preview.body.data).not.toHaveProperty('expected');expect(preview.body.data).not.toHaveProperty('opening_cash');
  expect((await useTerminal(other,'get','/handovers/closing-preview')).body.data.pending_count).toBe(0);
  expect((await useTerminal(f,'post','/shifts/closing').send({actual})).status).toBe(409);
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual,daily_close:true})).status).toBe(409);
  const closing=await useTerminal(f,'post','/shifts/closing').send({actual,handover_open_orders:true});
  expect(closing.status).toBe(201);expect(closing.body.data.expected).toEqual(actual);
  expect((await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}})).status).toBe(200);
@@ -322,5 +324,15 @@ test('confirmed closing queues partial order and successor receives only new pay
  const jobs=(await useTerminal(f,'get','/print-jobs')).body.data.jobs;expect(jobs).toHaveLength(2);
  const receipt=jobs.find(j=>j.kind==='paid_receipt');expect((await useTerminal(f,'get','/print-jobs/'+receipt.id)).body.data.job.snapshot.payments).toHaveLength(2);
  const nextActual={...zero,cash:200000,qris:60000};
- const nextClosing=await useTerminal(f,'post','/shifts/closing').send({actual:nextActual});expect(nextClosing.status).toBe(201);expect(nextClosing.body.data.expected).toEqual(nextActual);
+ const dayPath='/daily-closings/'+f.shift.business_date;
+ const beforeDaily=await auth(f,'get',dayPath+'/preview',f.managerToken);expect(beforeDaily.status).toBe(200);expect(beforeDaily.body.data.summary).toBeNull();expect(beforeDaily.body.data.blockers).toContain('unresolved_shifts');
+ const nextClosing=await useTerminal(f,'post','/shifts/closing').send({actual:nextActual,daily_close:true});expect(nextClosing.status).toBe(201);expect(nextClosing.body.data.expected).toEqual(nextActual);
+ const [closingBranch]=await db.sequelize.query('SELECT operating_status FROM pos_branch_settings WHERE merchant_id=:merchant',{replacements:{merchant:f.merchant.id},type:db.Sequelize.QueryTypes.SELECT});expect(closingBranch.operating_status).toBe('closing');
+ expect((await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}})).status).toBe(409);
+ const finished=await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{},daily_close_confirmed:true});expect(finished.status).toBe(200);
+ const daily=finished.body.data.daily_closing;expect(daily.snapshot).toMatchObject({business_date:f.shift.business_date,source_shift_id:f.shift.id,total:{shift_count:2,net_revenue:100000,opening_cash:400000,received:{...zero,cash:40000,qris:60000},drawer_expected:{...zero,cash:440000,qris:60000},drawer_actual:{...zero,cash:440000,qris:60000},discrepancy_shift_count:0}});
+ const report=await auth(f,'get',dayPath,f.managerToken);expect(report.status).toBe(200);expect(report.body.data.id).toBe(daily.id);expect(report.body.data.snapshot).toEqual(daily.snapshot);
+ expect((await auth(other,'get',dayPath)).status).toBe(404);
+ expect((await useTerminal(f,'post','/shifts/open').send({pin:'001234',opening_cash:200000})).status).toBe(409);
+ const [closedBranch]=await db.sequelize.query('SELECT operating_status FROM pos_branch_settings WHERE merchant_id=:merchant',{replacements:{merchant:f.merchant.id},type:db.Sequelize.QueryTypes.SELECT});expect(closedBranch.operating_status).toBe('closed');
 });
