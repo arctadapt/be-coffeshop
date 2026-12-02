@@ -127,7 +127,7 @@ const cashMovement=handle(async(req,res)=>{
   });
   res.sendSuccess(result.item,'Cash movement recorded',result.created?201:200);
 });
-// Closing uses ONLY the isolated synthetic ledger until cashier payment attribution is ready.
+// Closing isolates old synthetic fixtures from the shift-attributed manual QA payment ledger.
 const zero=()=>Object.fromEntries(METHODS.map(method=>[method,0]));
 function actualValues(input){return reconcile(zero(),input).actual;}
 async function computeClosing(req,current,t){
@@ -136,13 +136,16 @@ async function computeClosing(req,current,t){
   const [legacy]=await select('SELECT id FROM transactions WHERE merchant_id=:merchant LIMIT 1',args,t);
   if(legacy)throw fail(409);
   const totals=await select('SELECT method,kind,SUM(amount)::text AS total FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method,kind',args,t);
+  const attributed=await select('SELECT method,SUM(amount)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method',args,t);
+  if(totals.length&&attributed.length)throw fail(409);
   const received=zero(),refunded=zero();
+  for(const row of attributed)received[row.method]=rupiah(Number(row.total));
   for(const row of totals)(row.kind==='receipt'?received:refunded)[row.method]=rupiah(Number(row.total));
   const cash=await select('SELECT direction,SUM(amount)::text AS total FROM pos_cash_movements WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY direction',args,t);
   const movement={in:0,out:0};
   for(const row of cash)movement[row.direction]=rupiah(Number(row.total));
   const inputs={openingCash:rupiah(Number(current.opening_cash)),received,refunded,cashIn:movement.in,cashOut:movement.out};
-  return {mode:'simulation',inputs,expected:expectedClosing(inputs)};
+  return {mode:attributed.length?'manual_qa':'simulation',inputs,expected:expectedClosing(inputs)};
 }
 async function snapshot(req,current,t){
   const [row]=await select('SELECT closing_expected FROM pos_shifts WHERE id=:shift AND merchant_id=:merchant FOR UPDATE',{...base(req),shift:current.id},t);
@@ -160,7 +163,7 @@ async function declare(req,current,actual,reason,t,actor=current.cashier_user_id
   await audit(req,'closing.declared',{revision,declarer_id:actor,reason:reason||null},t,current.id);
   return row;
 }
-function comparison(frozen,declaration,reasons){return {mode:'simulation',revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
+function comparison(frozen,declaration,reasons){return {mode:frozen.mode,revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
 async function freeze(req,current,t){
   const [pending]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND shift_id=:shift AND status='pending' LIMIT 1",{...base(req),shift:current.id},t);
   if(pending)throw fail(409);
