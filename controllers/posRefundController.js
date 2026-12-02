@@ -62,7 +62,7 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
    const [old]=await select('SELECT request_hash,manager_user_id FROM pos_refund_operations WHERE id=:operation AND merchant_id=:merchant AND order_id=:order AND shift_id=:shift',args,t);
    if(old){if(old.request_hash!==requestHash||old.manager_user_id!==req.user.id)throw fail(409);return {summary:await summary(req,row,t),created:false};}
    if(row.revision!==revision||!['pending','paid'].includes(row.status)||(kind==='refund'&&row.status!=='paid'))throw fail(409);
-   const [gateway]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status<>'settled' LIMIT 1",args,t);
+   const [gateway]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status NOT IN ('settled','released') LIMIT 1",args,t);
    if(gateway)throw fail(409);
    const prior=await summary(req,row,t);
    if(!prior.refundable)throw fail(409);

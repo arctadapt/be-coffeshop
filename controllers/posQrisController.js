@@ -2,11 +2,14 @@
 const {randomUUID}=require('node:crypto');
 const {sequelize}=require('../models');
 const gateway=require('../utils/posQrisSandbox');
-const {fail}=require('../utils/posSecurity');
+const {fail,verifyManagerPin}=require('../utils/posSecurity');
+const {pinFormat}=require('../utils/posFoundation');
+const {pagination}=require('../utils/cashierPagination');
+const {assertRelease,releasedDecision}=require('../utils/posQrisReconciliation');
 const {rupiah}=require('../utils/posFoundation');
-const fields='id,merchant_id,order_id,shift_id,cashier_user_id,actor_id,order_revision,amount,gateway_order_id,gateway_transaction_id,status,qr_url,payment_id,created_at,updated_at';
-const publicFields=a=>({id:a.id,order_id:a.order_id,amount:Number(a.amount),status:a.status,qr_url:a.status==='pending'?a.qr_url:null,payment_id:a.payment_id,mode:'gateway_sandbox'});
-module.exports=({tx,terminal,shift,select,exec,base,handle,id,audit})=>{
+const fields='id,merchant_id,order_id,shift_id,cashier_user_id,actor_id,order_revision,amount,gateway_order_id,gateway_transaction_id,status,qr_url,payment_id,created_at,updated_at,released_at,released_by,release_reason,release_remote_status';
+const publicFields=a=>({id:a.id,order_id:a.order_id,amount:Number(a.amount),status:a.status,qr_url:a.status==='pending'?a.qr_url:null,payment_id:a.payment_id,released_at:a.released_at,mode:'gateway_sandbox'});
+module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
  async function scope(req,t,orderId){
   const current=await shift(req,t,await terminal(req,t));
   if(current.status!=='active')throw fail(409);
@@ -36,6 +39,8 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,audit})=>{
    const {remote,state}=verified;
    const latest=gateway.verifyRemote(row,remote);
    if(latest!==state)throw fail(409);
+   const released=releasedDecision(row,state);
+   if(released)return released===row.status?row:update(row,t,released,remote.transaction_id,null);
    if(row.status==='settled')return ['review','failed'].includes(state)?update(row,t,'review',remote.transaction_id,null):row;
    if(row.status==='review')return row;
    if(state!=='settled'){
@@ -68,6 +73,8 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,audit})=>{
    const [old]=await select('SELECT '+fields+' FROM pos_qris_attempts WHERE id=:attempt AND merchant_id=:merchant AND order_id=:order AND shift_id=:shift',args,t);
    if(old){if(old.order_revision!==revision)throw fail(409);return {row:old,created:false};}
    if(order.status!=='pending'||order.revision!==revision)throw fail(409);
+   const [blocked]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status NOT IN ('settled','released') LIMIT 1",args,t);
+   if(blocked)throw fail(409);
    const [settings]=await select('SELECT operating_status FROM pos_branch_settings WHERE merchant_id=:merchant',args,t);
    if(settings?.operating_status!=='open')throw fail(409);
    const [sum]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order',args,t);
@@ -118,5 +125,56 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,audit})=>{
   await apply(row,verified);
   res.sendSuccess({received:true},'Notification processed');
  });
- return {create,list,reconcile,webhook};
+ async function managerAttempt(req,t,attemptId){
+  const [row]=await select('SELECT '+fields+' FROM pos_qris_attempts WHERE merchant_id=:merchant AND id=:attempt FOR UPDATE',{...base(req),attempt:attemptId},t);
+  if(!row)throw fail(404);
+  const [current]=await select('SELECT id,status,opened_by,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift FOR UPDATE',{...base(req),shift:row.shift_id},t);
+  if(!current)throw fail(404);
+  if(current.opened_by===req.user.id||current.cashier_user_id===req.user.id)throw fail(403);
+  return {row,current};
+ }
+ const managerList=handle(async(req,res)=>{
+  const {page,limit,offset}=pagination(req.query);
+  const rows=await tx(req,t=>select(`SELECT a.id,a.order_id,a.shift_id,a.status,a.amount,a.created_at,a.released_at,s.status AS shift_status,o.customer_name
+    FROM pos_qris_attempts a JOIN pos_shifts s ON s.merchant_id=a.merchant_id AND s.id=a.shift_id
+    JOIN pos_order_drafts o ON o.merchant_id=a.merchant_id AND o.id=a.order_id
+    WHERE a.merchant_id=:merchant AND a.status NOT IN ('settled','released') AND s.opened_by<>:actor AND s.cashier_user_id<>:actor
+    ORDER BY a.created_at DESC,a.id LIMIT :limit OFFSET :offset`,{...base(req),limit,offset},t));
+  res.sendSuccess({attempts:rows,page,limit},'Gateway reconciliation candidates');
+ });
+ const managerCheck=handle(async(req,res)=>{
+  gateway.guard();
+  const {row}=await tx(req,t=>managerAttempt(req,t,id(req.params.attemptId)));
+  const verified=await gateway.status(row);
+  res.sendSuccess(publicFields(await apply(row,verified)),'Verified gateway status');
+ });
+ const managerRelease=handle(async(req,res)=>{
+  gateway.guard();
+  const attemptId=id(req.params.attemptId),pin=req.body?.manager_pin,reason=clean(req.body?.reason,500);
+  if(!pinFormat(pin)||req.body?.confirmed!==true)throw fail(422);
+  const initial=await tx(req,async t=>{
+   const {row}=await managerAttempt(req,t,attemptId);
+   const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
+   if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
+   if(row.status==='released'&&row.released_by===req.user.id&&row.release_reason===reason)return {row,replay:true};
+   if(row.status!=='failed'||row.released_at||row.payment_id)throw fail(409);
+   return {row,replay:false};
+  });
+  if(initial.replay)return res.sendSuccess(publicFields(initial.row),'Existing approved release');
+  const verified=await gateway.status(initial.row);
+  const result=await tx(req,async t=>{
+   const {row,current}=await managerAttempt(req,t,attemptId);
+   if(row.status==='released'&&row.released_by===req.user.id&&row.release_reason===reason)return row;
+   const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
+   if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
+   if(gateway.verifyRemote(row,verified.remote)!==verified.state)throw fail(409);
+   const [order]=await select('SELECT status FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND shift_id=:shift FOR UPDATE',{...base(req),order:row.order_id,shift:row.shift_id},t);
+   assertRelease(row,verified,current,order);
+   const [updated]=await select("UPDATE pos_qris_attempts SET status='released',released_at=now(),released_by=:actor,release_reason=:reason,release_remote_status=:remote,qr_url=NULL,updated_at=now() WHERE merchant_id=:merchant AND id=:attempt RETURNING "+fields,{...base(req),attempt:row.id,reason,remote:verified.remote.transaction_status},t);
+   await audit(req,'payment.gateway_sandbox_released',{attempt_id:row.id,order_id:row.order_id,reason,remote_status:verified.remote.transaction_status},t,row.shift_id);
+   return updated;
+  });
+  res.sendSuccess(publicFields(result),'Gateway failure released after manager approval');
+ });
+ return {create,list,reconcile,webhook,managerList,managerCheck,managerRelease};
 };

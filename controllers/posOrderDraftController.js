@@ -32,11 +32,11 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   if(paid>total||(row.status==='paid'&&paid!==total))throw fail(409);
   const [entry]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_refunds WHERE merchant_id=:merchant AND order_id=:order',{...base(req),order:row.id},t);
   const refunded=rupiah(Number(entry.total));if(refunded>paid)throw fail(409);
-  const [gateway]=await select("SELECT id,status FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status<>'settled' ORDER BY created_at DESC,id LIMIT 1",{...base(req),order:row.id},t);
+  const [gateway]=await select("SELECT id,status FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status NOT IN ('settled','released') ORDER BY created_at DESC,id LIMIT 1",{...base(req),order:row.id},t);
   return {order:{...row,gateway_unresolved:!!gateway},payments,total,paid,refunded,net_paid:paid-refunded,remaining:row.status==='voided'?0:total-paid,mode:'manual_qa',gateway_unresolved:!!gateway,gateway_attempt:gateway||null};
  }
  async function assertNoUnresolvedGateway(req,order,t){
-  const [pending]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status<>'settled' LIMIT 1",{...base(req),order},t);
+  const [pending]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status NOT IN ('settled','released') LIMIT 1",{...base(req),order},t);
   if(pending)throw fail(409);
  }
  async function assertUnpaid(req,order,t){
