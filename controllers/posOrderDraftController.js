@@ -27,6 +27,19 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const taxes=await db.tax.findAll({where:{merchant_id:req.merchantId,is_active:true,deletedAt:null},order:[['id','ASC']],transaction:t,lock:t.LOCK.UPDATE});
   return {products,...money.orderTotals(products,taxes)};
  }
+ function quoteHash(req,current,body,snapshot){
+  return digest({merchant_id:req.merchantId,shift_id:current.id,body,snapshot});
+ }
+ function assertQuote(req,current,body,snapshot){
+  if(typeof req.body?.quote_hash!=='string'||req.body.quote_hash!==quoteHash(req,current,body,snapshot))throw fail(409);
+ }
+ const quote=handle(async(req,res)=>{
+  const body=orderBody(req.body,clean);
+  const result=await tx(req,async t=>{
+   const current=await active(req,t),snapshot=await priced(body,req,t);
+   return {snapshot,quote_hash:quoteHash(req,current,body,snapshot)};
+  });res.sendSuccess(result,'Review POS order quote');
+ });
  async function read(req,current,orderId,t){
   const [row]=await select('SELECT '+fields+' FROM pos_order_drafts WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order FOR UPDATE',{...scope(req,current),order:orderId},t);
   if(!row)throw fail(404);return row;
@@ -57,6 +70,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const [existing]=await select('SELECT '+fields+',initial_request_hash FROM pos_order_drafts WHERE id=:order AND merchant_id=:merchant AND shift_id=:shift FOR UPDATE',args,t);
    if(existing){if(existing.initial_request_hash!==hash)throw fail(409);delete existing.initial_request_hash;return {row:existing,created:false};}
    const snapshot=await priced(body,req,t);
+   assertQuote(req,current,body,snapshot);
    const [row]=await select('INSERT INTO pos_order_drafts(id,merchant_id,shift_id,cashier_user_id,customer_name,order_type,initial_request_hash,snapshot) VALUES(:order,:merchant,:shift,:cashier,:customer,:type,:hash,CAST(:snapshot AS jsonb)) ON CONFLICT DO NOTHING RETURNING '+fields,{...args,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
    if(!row)throw fail(409);
    await audit(req,'order.draft_created',{order_id:row.id,revision:row.revision,cashier_user_id:current.cashier_user_id},t,current.id);
@@ -70,6 +84,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const current=await active(req,t),old=await read(req,current,order,t);
    if(old.status!=='pending'||old.revision!==revision)throw fail(409);
    const snapshot=await priced(body,req,t);
+   assertQuote(req,current,body,snapshot);
    const [row]=await select('UPDATE pos_order_drafts SET customer_name=:customer,order_type=:type,snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
    await audit(req,'order.draft_updated',{order_id:row.id,revision:row.revision,cashier_user_id:current.cashier_user_id},t,current.id);
    return row;
@@ -86,5 +101,5 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return row;
   });res.sendSuccess(result,'POS draft cancelled');
  });
- return {catalog,list,detail,create,update,cancel};
+ return {catalog,list,detail,quote,create,update,cancel};
 };
