@@ -14,7 +14,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
  async function scope(req,t,orderId){
   const current=await shift(req,t,await terminal(req,t));
   if(current.status!=='active')throw fail(409);
-  const [order]=await select('SELECT id,status,revision,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order FOR UPDATE',{...base(req),shift:current.id,order:orderId},t);
+  const [order]=await select('SELECT id,status,revision,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order FOR UPDATE',{...base(req),shift:current.id,order:orderId},t);
   if(!order)throw fail(404);
   return {current,order};
  }
@@ -51,7 +51,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
    }
    if(row.status==='failed')return update(row,t,'review',remote.transaction_id,null);
    const args={merchant:row.merchant_id,order:row.order_id,shift:row.shift_id};
-   const [order]=await select('SELECT id,status,revision,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND shift_id=:shift FOR UPDATE',args,t);
+   const [order]=await select('SELECT id,status,revision,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND service_shift_id=:shift FOR UPDATE',args,t);
    const [current]=await select('SELECT status,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift FOR UPDATE',args,t);
    const [sum]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order',args,t);
    const [synthetic]=await select('SELECT id FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift LIMIT 1',args,t);
@@ -170,7 +170,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
    const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
    if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
    if(gateway.verifyRemote(row,verified.remote)!==verified.state)throw fail(409);
-   const [order]=await select('SELECT status FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND shift_id=:shift FOR UPDATE',{...base(req),order:row.order_id,shift:row.shift_id},t);
+   const [order]=await select('SELECT status FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND service_shift_id=:shift FOR UPDATE',{...base(req),order:row.order_id,shift:row.shift_id},t);
    assertRelease(row,verified,current,order);
    const [updated]=await select("UPDATE pos_qris_attempts SET status='released',released_at=now(),released_by=:actor,release_reason=:reason,release_remote_status=:remote,qr_url=NULL,updated_at=now() WHERE merchant_id=:merchant AND id=:attempt RETURNING "+fields,{...base(req),attempt:row.id,reason,remote:verified.remote.transaction_status},t);
    await audit(req,'payment.gateway_sandbox_released',{attempt_id:row.id,order_id:row.order_id,reason,remote_status:verified.remote.transaction_status},t,row.shift_id);
