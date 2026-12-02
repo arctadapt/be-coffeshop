@@ -14,9 +14,9 @@ function documents(order,payments,merchantName){
  };
 }
 async function enqueuePaidDocuments(select,scope,t){
- const [order]=await select("SELECT id,shift_id,status,revision,customer_name,order_type,paid_at,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND shift_id=:shift",scope,t);
+ const [order]=await select("SELECT id,shift_id,status,revision,customer_name,order_type,paid_at,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND service_shift_id=:shift",scope,t);
  const [merchant]=await select('SELECT merchant_name FROM merchants WHERE id=:merchant',scope,t);
- const payments=await select('SELECT method,mode,amount,tendered,change_amount FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order AND shift_id=:shift ORDER BY created_at,id',scope,t);
+ const payments=await select('SELECT method,mode,amount,tendered,change_amount FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order ORDER BY created_at,id',scope,t);
  if(!order||!merchant)throw fail(409);
  const docs=documents(order,payments,merchant.merchant_name);
  for(const [kind,snapshot] of Object.entries(docs)){
