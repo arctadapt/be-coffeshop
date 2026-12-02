@@ -53,5 +53,8 @@ module.exports=express=>{
   router.get('/handovers/closing-preview',pos.handover.preview);
   router.get('/handovers',pos.handover.list);
   router.post('/handovers/:id/claim',pos.handover.claim);
+  router.get('/daily-closings/:date/preview',pos.dailyClosing.preview);
+  router.get('/daily-closings/:date',pos.dailyClosing.detail);
+  router.post('/daily-closings/:date/finalize',pinSession,pinBranch,pos.dailyClosing.finalize);
   return router;
 };
