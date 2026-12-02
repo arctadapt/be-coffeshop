@@ -167,6 +167,8 @@ async function declare(req,current,actual,reason,t,actor=current.cashier_user_id
 }
 function comparison(frozen,declaration,reasons){return {mode:frozen.mode,revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
 async function freeze(req,current,t){
+  const [openPrint]=await select("SELECT id FROM pos_print_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status='started' LIMIT 1",{...base(req),shift:current.id},t);
+  if(openPrint)throw fail(409);
   const [unresolvedGateway]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status NOT IN ('settled','released') LIMIT 1",{...base(req),shift:current.id},t);
   if(unresolvedGateway)throw fail(409);
   const [pending]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND shift_id=:shift AND status='pending' LIMIT 1",{...base(req),shift:current.id},t);
