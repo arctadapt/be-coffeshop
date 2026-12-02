@@ -25,6 +25,7 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
   const [counts]=await select(`SELECT
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND business_date=:date) AS shift_count,
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND status IN ('active','closing','needs_review') AND id IS DISTINCT FROM CAST(:excluded AS uuid)) AS unresolved_shifts,
+    (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND business_date=:date AND status='active') AS active_shifts_for_date,
     (SELECT count(*)::int FROM pos_order_drafts o JOIN pos_shifts s ON s.merchant_id=o.merchant_id AND s.id=COALESCE(o.service_shift_id,o.shift_id) WHERE o.merchant_id=:merchant AND o.status='pending' AND s.business_date<=:date) AS pending_orders,
     (SELECT count(*)::int FROM pos_order_handovers WHERE merchant_id=:merchant AND business_date<=:date AND target_shift_id IS NULL) AS queued_handovers,
     (SELECT count(*)::int FROM pos_qris_attempts WHERE merchant_id=:merchant AND status NOT IN ('settled','released')) AS unresolved_gateway,
@@ -65,7 +66,7 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
  }
  async function finishFromShift(req,current,t){
   const date=dayValue(String(current.business_date)),pending=await intent(req,date,t);
-  if(!pending)return null;
+  if(!pending){if(req.body?.daily_close_confirmed===true)throw fail(409);return null;}
   if(pending.shift_id!==current.id||pending.initiated_by!==req.user.id||req.body?.daily_close_confirmed!==true)throw fail(409);
   const b=await build(req,date,t);
   if(b.cfg.operating_status!=='closing'||b.blockers.length)throw fail(409);
@@ -76,7 +77,13 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
   const result=await tx(req,async t=>{
    const saved=await read(req,date,t);if(saved)return {business_date:date,status:'closed',closing:saved};
    const b=await build(req,date,t),pending=await intent(req,date,t);
-   return {business_date:date,status:pending?'closing':'open',closing_shift_id:pending?.shift_id??null,counts:b.counts,blockers:b.blockers,summary:b.summary,review_hash:b.review_hash,can_finalize:b.blockers.length===0};
+   const canInitiate=!pending&&b.cfg.operating_status==='open'&&b.counts.active_shifts_for_date===1&&b.counts.unresolved_shifts===1&&b.blockers.every(k=>k==='unresolved_shifts');
+   let canRecover=false;
+   if(pending&&!b.blockers.length){
+    const [source]=await select("SELECT status,opened_by,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift",{...base(req),shift:pending.shift_id},t);
+    canRecover=source?.status==='force_closed'&&source.opened_by!==req.user.id&&source.cashier_user_id!==req.user.id;
+   }
+   return {business_date:date,status:pending?'closing':'open',closing_shift_id:pending?.shift_id??null,counts:b.counts,blockers:b.blockers,summary:b.summary,review_hash:b.review_hash,can_initiate:canInitiate,can_finalize:canRecover};
   });res.sendSuccess(result,'Daily closing preview');
  });
  const detail=handle(async(req,res)=>{
