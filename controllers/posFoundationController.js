@@ -3,8 +3,10 @@ const {randomUUID}=require('node:crypto');
 const {QueryTypes}=require('sequelize');
 const {sequelize}=require('../models');
 const {findManagedUser,assertMerchant}=require('../utils/tenantScope');
-const {businessDate,rupiah,pinFormat}=require('../utils/posFoundation');
-const {fail,makePin,verifyPin,pinLookup,newTerminalCredential,verifyTerminal}=require('../utils/posSecurity');
+const {businessDate,rupiah,pinFormat,expectedClosing,reconcile,METHODS}=require('../utils/posFoundation');
+const bcrypt=require('bcryptjs');
+const {user}=require('../models');
+const {fail,makePin,verifyPin,pinLookup,newTerminalCredential,verifyTerminal,makeManagerPin,verifyManagerPin}=require('../utils/posSecurity');
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const id=value=>{if(typeof value!=='string'||!uuid.test(value))throw fail(422);return value;};
 const clean=(value,max)=>{if(typeof value!=='string'||!value.trim()||value.trim().length>max||/[\x00-\x1f\x7f]/.test(value))throw fail(422);return value.trim();};
@@ -125,4 +127,138 @@ const cashMovement=handle(async(req,res)=>{
   });
   res.sendSuccess(result.item,'Cash movement recorded',result.created?201:200);
 });
-module.exports={listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement};
+// Closing uses ONLY the isolated synthetic ledger until cashier payment attribution is ready.
+const zero=()=>Object.fromEntries(METHODS.map(method=>[method,0]));
+function actualValues(input){return reconcile(zero(),input).actual;}
+async function computeClosing(req,current,t){
+  const args={...base(req),shift:current.id};
+  // Legacy orders have no shift attribution. Never infer their contribution is zero.
+  const [legacy]=await select('SELECT id FROM transactions WHERE merchant_id=:merchant LIMIT 1',args,t);
+  if(legacy)throw fail(409);
+  const totals=await select('SELECT method,kind,SUM(amount)::text AS total FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method,kind',args,t);
+  const received=zero(),refunded=zero();
+  for(const row of totals)(row.kind==='receipt'?received:refunded)[row.method]=rupiah(Number(row.total));
+  const cash=await select('SELECT direction,SUM(amount)::text AS total FROM pos_cash_movements WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY direction',args,t);
+  const movement={in:0,out:0};
+  for(const row of cash)movement[row.direction]=rupiah(Number(row.total));
+  const inputs={openingCash:rupiah(Number(current.opening_cash)),received,refunded,cashIn:movement.in,cashOut:movement.out};
+  return {mode:'simulation',inputs,expected:expectedClosing(inputs)};
+}
+async function snapshot(req,current,t){
+  const [row]=await select('SELECT closing_expected FROM pos_shifts WHERE id=:shift AND merchant_id=:merchant FOR UPDATE',{...base(req),shift:current.id},t);
+  return row.closing_expected;
+}
+async function latestDeclaration(req,current,t){
+  const [row]=await select('SELECT revision,actual,declared_at FROM pos_closing_declarations WHERE merchant_id=:merchant AND shift_id=:shift ORDER BY revision DESC LIMIT 1',{...base(req),shift:current.id},t);
+  return row;
+}
+async function declare(req,current,actual,reason,t,actor=current.cashier_user_id){
+  const prior=await latestDeclaration(req,current,t);
+  const revision=(prior?.revision||0)+1;
+  if(prior&&!reason)throw fail(422);
+  const [row]=await select('INSERT INTO pos_closing_declarations (id,merchant_id,shift_id,actor_id,revision,actual,reason) VALUES (:id,:merchant,:shift,:declarer,:revision,CAST(:actual AS jsonb),:reason) RETURNING revision,actual,declared_at',{...base(req),id:randomUUID(),shift:current.id,declarer:actor,revision,actual:JSON.stringify(actual),reason:reason||null},t);
+  await audit(req,'closing.declared',{revision,declarer_id:actor,reason:reason||null},t,current.id);
+  return row;
+}
+function comparison(frozen,declaration,reasons){return {mode:'simulation',revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
+async function freeze(req,current,t){
+  const frozen=await snapshot(req,current,t);
+  if(frozen)return frozen;
+  const value=await computeClosing(req,current,t);
+  await exec("UPDATE pos_shifts SET status='closing',closing_expected=CAST(:frozen AS jsonb),closing_started_at=now() WHERE merchant_id=:merchant AND id=:shift",{...base(req),shift:current.id,frozen:JSON.stringify(value)},t);
+  return value;
+}
+const beginClosing=handle(async(req,res)=>{
+  const actual=actualValues(req.body?.actual);
+  const result=await tx(req,async t=>{
+    const current=await shift(req,t,await terminal(req,t));
+    if(current.status!=='active')throw fail(409);
+    const frozen=await freeze(req,current,t);
+    const declaration=await declare(req,current,actual,null,t);
+    return comparison(frozen,declaration);
+  });
+  // No expected amounts are returned until the first declaration commits.
+  res.sendSuccess(result,'Closing declaration recorded',201);
+});
+const reviseClosing=handle(async(req,res)=>{
+  const actual=actualValues(req.body?.actual),reason=clean(req.body?.reason,500);
+  const result=await tx(req,async t=>{
+    const current=await shift(req,t,await terminal(req,t));
+    if(current.status!=='closing')throw fail(409);
+    const frozen=await snapshot(req,current,t);
+    if(!frozen||!await latestDeclaration(req,current,t))throw fail(409);
+    return comparison(frozen,await declare(req,current,actual,reason,t));
+  });
+  res.sendSuccess(result,'Closing declaration revised');
+});
+const closingDetail=handle(async(req,res)=>{
+  const result=await tx(req,async t=>{
+    const current=await shift(req,t,await terminal(req,t));
+    if(current.status!=='closing')throw fail(409);
+    const frozen=await snapshot(req,current,t),declaration=await latestDeclaration(req,current,t);
+    if(!frozen||!declaration)throw fail(409);
+    return comparison(frozen,declaration);
+  });
+  res.sendSuccess(result,'Closing comparison');
+});
+async function finalize(req,current,frozen,declaration,reasons,t,status,recoveryReason=null){
+  const summary=comparison(frozen,declaration,reasons);
+  if(!summary.canFinalize)throw fail(422);
+  const final={...summary,shift_id:current.id,business_date:current.business_date,finalized_by:req.user.id,recovery_reason:recoveryReason,handover:'not_integrated'};
+  const [row]=await select(`UPDATE pos_shifts SET status=:status,closed_at=now(),closing_snapshot=CAST(:summary AS jsonb) WHERE merchant_id=:merchant AND id=:shift AND status IN ('closing','needs_review') RETURNING id,status,closed_at,closing_snapshot`,{...base(req),shift:current.id,status,summary:JSON.stringify(final)},t);
+  if(!row)throw fail(409);
+  await audit(req,status==='force_closed'?'shift.force_closed':'shift.closed',{revision:declaration.revision,recovery_reason:recoveryReason},t,current.id);
+  return row;
+}
+const closeShift=handle(async(req,res)=>{
+  const pin=req.body?.pin;
+  if(!pinFormat(pin)||!Number.isSafeInteger(req.body?.revision))throw fail(422);
+  const result=await tx(req,async t=>{
+    const current=await shift(req,t,await terminal(req,t));
+    if(current.status!=='closing')throw fail(409);
+    const [cashier]=await select('SELECT pin_hash FROM pos_cashiers WHERE id=:cashier AND merchant_id=:merchant AND active=true',{...base(req),cashier:current.cashier_id},t);
+    if(!cashier||!await verifyPin(req.merchantId,pin,cashier.pin_hash))throw fail(401);
+    const frozen=await snapshot(req,current,t),declaration=await latestDeclaration(req,current,t);
+    if(!frozen||!declaration||declaration.revision!==req.body.revision)throw fail(409);
+    return finalize(req,current,frozen,declaration,req.body?.reasons,t,'closed');
+  });
+  res.sendSuccess(result,'Shift closed');
+});
+// Manager approval is action-scoped: verify the independently authenticated manager's
+// PIN in the same transaction, without issuing a reusable approval token.
+const setManagerPin=handle(async(req,res)=>{
+  const pin=req.body?.pin,password=req.body?.password;
+  if(!pinFormat(pin)||typeof password!=='string'||password.length>128||!password)throw fail(422);
+  const result=await tx(req,async t=>{
+    const account=await user.findOne({where:{id:req.user.id,deletedAt:null},transaction:t,lock:t.LOCK.UPDATE});
+    if(!account||!await bcrypt.compare(password,account.password))throw fail(401);
+    const secret=await makeManagerPin(req.merchantId,req.user.id,pin);
+    await exec('INSERT INTO pos_manager_pins (merchant_id,user_id,pin_hash) VALUES (:merchant,:actor,:hash) ON CONFLICT (merchant_id,user_id) DO UPDATE SET pin_hash=EXCLUDED.pin_hash,updated_at=now()',{...base(req),hash:secret.hash},t);
+    await audit(req,'manager.pin_set',{},t);return {configured:true};
+  });
+  res.sendSuccess(result,'Manager approval PIN configured');
+});
+const recoverShift=handle(async(req,res)=>{
+  const shiftId=id(req.params.id),reason=clean(req.body?.reason,500),pin=req.body?.manager_pin;
+  if(!pinFormat(pin))throw fail(422);
+  const actual=req.body?.actual===undefined?null:actualValues(req.body.actual);
+  const result=await tx(req,async t=>{
+    const args={...base(req),shift:shiftId};
+    const [current]=await select(`SELECT ${shiftFields},opened_by FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift AND status IN ${activeStatuses} FOR UPDATE`,args,t);
+    if(!current)throw fail(404);
+    if(current.opened_by===req.user.id||current.cashier_user_id===req.user.id)throw fail(403);
+    const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',args,t);
+    if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
+    if(actual===null){
+      await exec("UPDATE pos_shifts SET status='needs_review' WHERE merchant_id=:merchant AND id=:shift",args,t);
+      await audit(req,'shift.recovery_review',{reason},t,current.id);
+      return {id:current.id,status:'needs_review',reconciled:false};
+    }
+    const frozen=await freeze(req,current,t);
+    // Preserve original cashier declaration. A manager declaration is a new revision.
+    const declaration=await declare(req,current,actual,reason,t,req.user.id);
+    return finalize(req,current,frozen,declaration,req.body?.reasons,t,'force_closed',reason);
+  });
+  res.sendSuccess(result,'Shift recovery recorded');
+});
+module.exports={listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};

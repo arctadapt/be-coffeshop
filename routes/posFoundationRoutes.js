@@ -19,5 +19,11 @@ module.exports=express=>{
   router.post('/shifts/open',pinSession,pinBranch,pos.openShift);
   router.get('/shifts/current',pos.currentShift);
   router.post('/cash-movements',pos.cashMovement);
+  router.post('/shifts/closing',pos.beginClosing);
+  router.get('/shifts/closing',pos.closingDetail);
+  router.post('/shifts/closing/revise',pos.reviseClosing);
+  router.post('/shifts/close',pinSession,pinBranch,pos.closeShift);
+  router.put('/manager/pin',pinSession,pinBranch,pos.setManagerPin);
+  router.post('/shifts/:id/recover',pinSession,pinBranch,pos.recoverShift);
   return router;
 };

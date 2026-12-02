@@ -31,4 +31,7 @@ function verifyTerminal(token,hash) {
   if(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)) return false;
   try{return timingSafeEqual(Buffer.from(terminalDigest(token),'hex'),Buffer.from(hash,'hex'));}catch{return false;}
 }
-module.exports={enabled,fail,pinLookup,makePin,verifyPin,newTerminalCredential,verifyTerminal};
+const managerScope=(merchant,user)=>'manager:'+merchant+':'+user;
+const makeManagerPin=(merchant,user,pin)=>makePin(managerScope(merchant,user),pin);
+const verifyManagerPin=(merchant,user,pin,hash)=>verifyPin(managerScope(merchant,user),pin,hash);
+module.exports={enabled,fail,pinLookup,makePin,verifyPin,newTerminalCredential,verifyTerminal,makeManagerPin,verifyManagerPin};
