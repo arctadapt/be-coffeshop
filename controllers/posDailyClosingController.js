@@ -26,12 +26,12 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND business_date=:date) AS shift_count,
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND status IN ('active','closing','needs_review') AND id IS DISTINCT FROM CAST(:excluded AS uuid)) AS unresolved_shifts,
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND business_date=:date AND status='active') AS active_shifts_for_date,
-    (SELECT count(*)::int FROM pos_order_drafts o JOIN pos_shifts s ON s.merchant_id=o.merchant_id AND s.id=COALESCE(o.service_shift_id,o.shift_id) WHERE o.merchant_id=:merchant AND o.status='pending' AND s.business_date<=:date) AS pending_orders,
-    (SELECT count(*)::int FROM pos_order_handovers WHERE merchant_id=:merchant AND business_date<=:date AND target_shift_id IS NULL) AS queued_handovers,
+    (SELECT count(*)::int FROM pos_order_drafts o JOIN pos_shifts s ON s.merchant_id=o.merchant_id AND s.id=COALESCE(o.service_shift_id,o.shift_id) WHERE o.merchant_id=:merchant AND o.status='pending' AND s.business_date <= :date) AS pending_orders,
+    (SELECT count(*)::int FROM pos_order_handovers WHERE merchant_id=:merchant AND business_date <= :date AND target_shift_id IS NULL) AS queued_handovers,
     (SELECT count(*)::int FROM pos_qris_attempts WHERE merchant_id=:merchant AND status NOT IN ('settled','released')) AS unresolved_gateway,
     (SELECT count(*)::int FROM pos_print_attempts WHERE merchant_id=:merchant AND status='started') AS open_print_attempts,
     (SELECT count(*)::int FROM transactions WHERE merchant_id=:merchant) AS legacy_transactions,
-    (SELECT count(DISTINCT s.business_date)::int FROM pos_shifts s WHERE s.merchant_id=:merchant AND s.business_date<:date AND NOT EXISTS(SELECT 1 FROM pos_daily_closings d WHERE d.merchant_id=s.merchant_id AND d.business_date=s.business_date)) AS unclosed_prior_dates,
+    (SELECT count(DISTINCT s.business_date)::int FROM pos_shifts s WHERE s.merchant_id=:merchant AND s.business_date < :date AND NOT EXISTS(SELECT 1 FROM pos_daily_closings d WHERE d.merchant_id=s.merchant_id AND d.business_date=s.business_date)) AS unclosed_prior_dates,
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND business_date=:date AND (opened_by=:actor OR cashier_user_id=:actor)) AS own_shifts`,args,t);
   const blockers=[];
   if(!counts.shift_count)blockers.push('no_shifts');
