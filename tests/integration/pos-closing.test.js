@@ -144,3 +144,48 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  expect((await useTerminal(f,'post','/shifts/closing').send({actual:{...zero,cash:200000}})).status).toBe(201);
  expect((await useTerminal(f,'post','/orders').send({...body,idempotency_id:randomUUID()})).status).toBe(409);
 });
+
+test('manual QA split payment locks the order, records net receipts and reconciles the receiving shift',async()=>{
+ const f=await openedFixture(),other=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Coffee',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Fixture drink',price:100000});
+ const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture payment',order_type:'dine_in',products:[{id:product.id,qty:1,addons:[]}]};
+ const quoted=await useTerminal(f,'post','/orders/quote').send(body);
+ expect(quoted.status).toBe(200);body.quote_hash=quoted.body.data.quote_hash;
+ const created=await useTerminal(f,'post','/orders').send(body);expect(created.status).toBe(201);
+ const path='/orders/'+orderId+'/payments';
+ const pay=(values)=>useTerminal(f,'post',path).send(values);
+ const initial=await useTerminal(f,'get',path);expect(initial.status).toBe(200);
+ expect(initial.body.data).toMatchObject({total:100000,paid:0,remaining:100000,mode:'manual_qa'});
+ expect((await useTerminal(other,'get',path)).status).toBe(404);
+ const first={idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'qris',tendered:20000,reference:'fixture-qr-'+randomUUID()};
+ expect((await pay({...first,confirmed:false})).status).toBe(422);
+ expect((await pay({...first,mode:'gateway'})).status).toBe(422);
+ expect((await pay({...first,tendered:100001})).status).toBe(422);
+ expect((await pay({...first,reference:''})).status).toBe(422);
+ const partial=await pay(first);expect(partial.status).toBe(201);
+ expect(partial.body.data).toMatchObject({paid:20000,remaining:80000,order:{status:'pending',revision:2}});
+ const replay=await pay(first);expect(replay.status).toBe(200);expect(replay.body.data).toEqual(partial.body.data);
+ expect((await pay({...first,tendered:21000})).status).toBe(409);
+ expect((await pay({...first,idempotency_id:randomUUID(),revision:2})).status).toBe(409);
+ expect((await useTerminal(f,'put','/orders/'+orderId).send({...body,revision:2})).status).toBe(409);
+ expect((await useTerminal(f,'post','/orders/'+orderId+'/cancel').send({revision:2,reason:'Fixture'})).status).toBe(409);
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual:{...zero,cash:200000}})).status).toBe(409);
+ let revision=2;
+ for(const method of ['debit','credit','transfer']){
+  const entry=await pay({idempotency_id:randomUUID(),revision,mode:'manual_qa',confirmed:true,method,tendered:10000,reference:'fixture-'+method+'-'+randomUUID()});
+  expect(entry.status).toBe(201);revision++;
+ }
+ const cash={idempotency_id:randomUUID(),revision,mode:'manual_qa',confirmed:true,method:'cash',tendered:60000};
+ const concurrent=await Promise.all([pay(cash),pay({...cash,idempotency_id:randomUUID()})]);
+ expect(concurrent.map(r=>r.status).sort()).toEqual([201,409]);
+ const final=concurrent.find(r=>r.status===201).body.data;
+ expect(final).toMatchObject({total:100000,paid:100000,remaining:0,order:{status:'paid',revision:6}});
+ expect(final.payments.find(p=>p.method==='cash')).toMatchObject({amount:'50000',tendered:'60000',change_amount:'10000',shift_id:f.shift.id});
+ expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
+ const actual={cash:250000,qris:20000,debit:10000,credit:10000,transfer:10000};
+ const declaration=await useTerminal(f,'post','/shifts/closing').send({actual});
+ expect(declaration.status).toBe(201);expect(declaration.body.data).toMatchObject({mode:'manual_qa',expected:actual,actual,differences:zero});
+ const closing=await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}});
+ expect(closing.status).toBe(200);expect(closing.body.data.closing_snapshot).toMatchObject({mode:'manual_qa',expected:actual,canFinalize:true});
+});
