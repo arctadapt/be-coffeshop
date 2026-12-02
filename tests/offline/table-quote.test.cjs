@@ -1,0 +1,14 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { normalize, calculate } = require('../../utils/tableQuotePricing');
+const pid='11111111-1111-4111-8111-111111111111', a='22222222-2222-4222-8222-222222222222', b='33333333-3333-4333-8333-333333333333', other='44444444-4444-4444-8444-444444444444';
+const products=[{id:pid,name:'Latte',price:24000,addons:[{id:a,name:'Large',type:'size',price:3000},{id:b,name:'Regular',type:'size',price:0}]}];
+const line={product_id:pid,qty:2,addon_ids:[a]};
+test('server prices quantity and add-ons; ignores client prices',()=>{const q=calculate(normalize([{...line,price:1,total:1}]),products,[{id:other,name:'Tax',percentage:10}]); assert.equal(q.subtotal,54000);assert.equal(q.total_tax,5400);assert.equal(q.total,59400);assert.equal(q.lines[0].line_total,54000);});
+test('rejects missing or unowned product',()=>assert.throws(()=>calculate(normalize([line]),[],[]),{status:422}));
+test('rejects foreign addon',()=>assert.throws(()=>calculate(normalize([{...line,addon_ids:[other]}]),products,[]),{status:422}));
+test('requires one choice per option group',()=>assert.throws(()=>calculate(normalize([{...line,addon_ids:[]}]),products,[]),{status:422}));
+test('rejects conflicting option types',()=>assert.throws(()=>calculate(normalize([{...line,addon_ids:[a,b]}]),products,[]),{status:422}));
+test('rejects duplicate add-ons and lines',()=>{assert.throws(()=>normalize([{...line,addon_ids:[a,a]}]),{status:422});assert.throws(()=>normalize([line,line]),{status:422});});
+test('rejects quantity outside bounds',()=>{for(const qty of [0,100,1.2,'2'])assert.throws(()=>normalize([{...line,qty}]),{status:422});});
+test('no taxes returns subtotal',()=>assert.equal(calculate(normalize([line]),products,[]).total,54000));
