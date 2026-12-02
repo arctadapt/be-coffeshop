@@ -47,5 +47,5 @@ jobs:
     - run: npm test
     - run: npx --no-install sequelize-cli db:migrate --env test
     - name: POS v2.2 foundation integration
-      run: npm run test:integration -- --runTestsByPath tests/integration/pos-foundation.test.js
+      run: npm run test:integration -- --runTestsByPath tests/integration/pos-foundation.test.js tests/integration/pos-closing.test.js
     - run: npm run test:integration
