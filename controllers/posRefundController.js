@@ -10,7 +10,7 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
   const rows=await tx(req,t=>select(`SELECT o.id,o.customer_name,o.order_type,o.status,o.revision,o.shift_id,o.snapshot->>'total' AS total,s.business_date,t.label AS terminal_label
    FROM pos_order_drafts o JOIN pos_shifts s ON s.id=o.shift_id AND s.merchant_id=o.merchant_id
    JOIN pos_terminals t ON t.id=s.terminal_id AND t.merchant_id=s.merchant_id
-   WHERE o.merchant_id=:merchant AND o.status IN ('pending','paid') AND s.status='active'
+   WHERE o.merchant_id=:merchant AND o.service_shift_id=o.shift_id AND o.status IN ('pending','paid') AND s.status='active'
    AND s.opened_by<>:actor AND s.cashier_user_id<>:actor
    AND EXISTS(SELECT 1 FROM pos_payments p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id)
    ORDER BY o.created_at DESC,o.id LIMIT :limit OFFSET :offset`,{...base(req),limit,offset},t));
@@ -19,7 +19,7 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
  async function order(req,orderId,t){
   const [row]=await select(`SELECT o.id,o.shift_id,o.status,o.revision,o.customer_name,o.snapshot,s.status AS shift_status,s.opened_by,s.cashier_user_id
    FROM pos_order_drafts o JOIN pos_shifts s ON s.id=o.shift_id AND s.merchant_id=o.merchant_id
-   WHERE o.merchant_id=:merchant AND o.id=:order FOR UPDATE OF o,s`,{...base(req),order:orderId},t);
+   WHERE o.merchant_id=:merchant AND o.id=:order AND o.service_shift_id=o.shift_id FOR UPDATE OF o,s`,{...base(req),order:orderId},t);
   if(!row)throw fail(404);
   if(row.opened_by===req.user.id||row.cashier_user_id===req.user.id)throw fail(403);
   if(row.shift_status!=='active')throw fail(409);
