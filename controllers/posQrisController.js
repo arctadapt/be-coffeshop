@@ -165,6 +165,8 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
   const result=await tx(req,async t=>{
    const {row,current}=await managerAttempt(req,t,attemptId);
    if(row.status==='released'&&row.released_by===req.user.id&&row.release_reason===reason)return row;
+   const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
+   if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
    if(gateway.verifyRemote(row,verified.remote)!==verified.state)throw fail(409);
    const [order]=await select('SELECT status FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND shift_id=:shift FOR UPDATE',{...base(req),order:row.order_id,shift:row.shift_id},t);
    assertRelease(row,verified,current,order);
