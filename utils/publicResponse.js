@@ -1,4 +1,4 @@
-const sensitive = /^(password|passwordhash|password_hash|password_fingerprint|password_confirmation|passwordconfirmation|newpassword|oldpassword|otp|reset_token|resettoken|refreshtoken|refresh_token|access_token|authorization|cookie|signature_key)$/i;
+const sensitive = /^(password|passwordhash|password_hash|password_fingerprint|password_confirmation|passwordconfirmation|newpassword|oldpassword|otp|reset_token|resettoken|refreshtoken|refresh_token|access_token|authorization|cookie|signature_key|pin_hash|pin_lookup_hash|credential_hash)$/i;
 function publicData(value) {
   if (value instanceof Date || value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map(publicData);

@@ -1,0 +1,23 @@
+'use strict';
+const {authenticateJWT,authorize}=require('../middleware/authMiddleware');
+const tenant=require('../middleware/tenantMiddleware');
+const {rateLimit}=require('../middleware/rateLimitMiddleware');
+const {enabled}=require('../utils/posSecurity');
+const pos=require('../controllers/posFoundationController');
+const roles=['Owner','Head Manager','Store Manager'];
+const pinBranch=rateLimit({name:'pos-pin-branch',max:20,windowSeconds:900,identity:req=>req.merchantId});
+const pinSession=rateLimit({name:'pos-pin-session',max:5,windowSeconds:900,identity:req=>req.sessionId});
+const manageLimit=rateLimit({name:'pos-manage',max:20,windowSeconds:900,identity:req=>req.user.id});
+module.exports=express=>{
+  const router=express.Router();
+  router.use((req,res,next)=>enabled()?next():next({status:404}));
+  router.use(authenticateJWT,authorize(roles),tenant.requireActiveTenant,tenant.merchantHeader);
+  router.get('/terminals',pos.listTerminals);
+  router.post('/terminals',manageLimit,pos.createTerminal);
+  router.delete('/terminals/:id',manageLimit,pos.revokeTerminal);
+  router.put('/cashiers/:userId/pin',manageLimit,pos.setPin);
+  router.post('/shifts/open',pinSession,pinBranch,pos.openShift);
+  router.get('/shifts/current',pos.currentShift);
+  router.post('/cash-movements',pos.cashMovement);
+  return router;
+};
