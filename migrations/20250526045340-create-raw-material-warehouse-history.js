@@ -39,10 +39,6 @@ module.exports = {
         onUpdate: 'CASCADE',
         onDelete: 'CASCADE'
       },
-      updatedAt: {
-        allowNull: false,
-        type: Sequelize.DATE
-      },
       deletedAt: {
         type: Sequelize.DATE
       },

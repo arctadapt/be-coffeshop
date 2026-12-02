@@ -52,8 +52,6 @@ module.exports = (sequelize, DataTypes) => {
     payment_amount: DataTypes.INTEGER,
     return_amount: DataTypes.INTEGER,
     subtotal: DataTypes.INTEGER,
-    settled_at: DataTypes.DATE,
-    order_snapshot: DataTypes.JSONB,
     total_tax: DataTypes.INTEGER,
     total_discount: DataTypes.INTEGER,
     total: DataTypes.INTEGER,

@@ -39,14 +39,9 @@ module.exports = {
         allowNull: false,
         unique: true
       },
-      deletedAt: {
-        allowNull: true,
-        type: Sequelize.DATE
-      },
       createdAt: {
         allowNull: false,
         type: Sequelize.DATE,
-        allowNull: false,
       },
       updatedAt: {
         allowNull: false,
