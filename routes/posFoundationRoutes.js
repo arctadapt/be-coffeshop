@@ -34,5 +34,7 @@ module.exports=express=>{
   router.get('/orders/:id',pos.orderDrafts.detail);
   router.put('/orders/:id',pos.orderDrafts.update);
   router.post('/orders/:id/cancel',pos.orderDrafts.cancel);
+  router.get('/orders/:id/payments',pos.orderDrafts.paymentDetail);
+  router.post('/orders/:id/payments',pos.orderDrafts.recordPayment);
   return router;
 };
