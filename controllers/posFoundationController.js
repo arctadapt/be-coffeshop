@@ -137,9 +137,11 @@ async function computeClosing(req,current,t){
   if(legacy)throw fail(409);
   const totals=await select('SELECT method,kind,SUM(amount)::text AS total FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method,kind',args,t);
   const attributed=await select('SELECT method,SUM(amount)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method',args,t);
-  if(totals.length&&attributed.length)throw fail(409);
+  const refunds=await select('SELECT method,SUM(amount)::text AS total FROM pos_refunds WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method',args,t);
+  if(totals.length&&(attributed.length||refunds.length))throw fail(409);
   const received=zero(),refunded=zero();
   for(const row of attributed)received[row.method]=rupiah(Number(row.total));
+  for(const row of refunds)refunded[row.method]=rupiah(Number(row.total));
   for(const row of totals)(row.kind==='receipt'?received:refunded)[row.method]=rupiah(Number(row.total));
   const cash=await select('SELECT direction,SUM(amount)::text AS total FROM pos_cash_movements WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY direction',args,t);
   const movement={in:0,out:0};
@@ -285,4 +287,5 @@ const recoveryCandidates=handle(async(req,res)=>{
   res.sendSuccess(rows,'Recovery candidates');
 });
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
-module.exports={orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit});
+module.exports={refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
