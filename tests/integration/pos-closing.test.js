@@ -295,6 +295,10 @@ test('confirmed closing queues partial order and successor receives only new pay
  const first={idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'cash',tendered:40000};
  expect((await useTerminal(f,'post',path).send(first)).status).toBe(201);
  const actual={...zero,cash:240000};
+ const preview=await useTerminal(f,'get','/handovers/closing-preview');expect(preview.status).toBe(200);
+ expect(preview.body.data).toMatchObject({shift_id:source,pending_count:1,blocked_order_count:0,unresolved_gateway_count:0,open_print_count:0,requires_handover:true,can_queue:true,orders:[{id:orderId,total:'100000',paid:'40000',revision:2,gateway_unresolved:false}]});
+ expect(preview.body.data).not.toHaveProperty('expected');expect(preview.body.data).not.toHaveProperty('opening_cash');
+ expect((await useTerminal(other,'get','/handovers/closing-preview')).body.data.pending_count).toBe(0);
  expect((await useTerminal(f,'post','/shifts/closing').send({actual})).status).toBe(409);
  const closing=await useTerminal(f,'post','/shifts/closing').send({actual,handover_open_orders:true});
  expect(closing.status).toBe(201);expect(closing.body.data.expected).toEqual(actual);
