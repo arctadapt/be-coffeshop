@@ -100,7 +100,7 @@ const openShift=handle(async(req,res)=>{
     const [settings]=await select('SELECT timezone,to_char(business_day_cutoff,\'HH24:MI\') AS cutoff,operating_status FROM pos_branch_settings WHERE merchant_id=:merchant FOR UPDATE',args,t);
     if(settings.operating_status==='closing')throw fail(409);
     const day=businessDate(new Date(),settings.timezone,settings.cutoff);
-    const [dailyClosed]=await select('SELECT id FROM pos_daily_closings WHERE merchant_id=:merchant AND business_date>=:day LIMIT 1',{...args,day},t);
+    const [dailyClosed]=await select('SELECT id FROM pos_daily_closings WHERE merchant_id=:merchant AND business_date >= :day LIMIT 1',{...args,day},t);
     if(dailyClosed)throw fail(409);
     const [item]=await select('INSERT INTO pos_shifts (id,merchant_id,terminal_id,cashier_id,cashier_user_id,opened_by,opened_session_id,business_date,opening_cash) VALUES (:id,:merchant,:terminal,:cashier,:user,:actor,:session,:day,:opening) ON CONFLICT DO NOTHING RETURNING '+shiftFields,{...args,id:randomUUID(),cashier:cashier.id,user:cashier.user_id,day,opening},t);
     if(!item)throw fail(409);
