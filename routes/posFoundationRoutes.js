@@ -50,5 +50,8 @@ module.exports=express=>{
   router.get('/print-jobs/:id',pos.printing.detail);
   router.post('/print-jobs/:id/attempts',pos.printing.claim);
   router.post('/print-jobs/:id/attempts/:attemptId/result',pos.printing.finish);
+  router.get('/handovers/closing-preview',pos.handover.preview);
+  router.get('/handovers',pos.handover.list);
+  router.post('/handovers/:id/claim',pos.handover.claim);
   return router;
 };
