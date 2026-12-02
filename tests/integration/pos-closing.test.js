@@ -269,6 +269,7 @@ test('paid order creates exactly two print jobs and print attempt results preser
  const claim=await useTerminal(f,'post',base).send({idempotency_id:firstId});expect(claim.status).toBe(201);expect(claim.body.data).toMatchObject({created:true,attempt:{attempt_no:1,status:'started'}});
  const replay=await useTerminal(f,'post',base).send({idempotency_id:firstId});expect(replay.status).toBe(200);expect(replay.body.data.created).toBe(false);
  expect((await useTerminal(f,'post',base).send({idempotency_id:randomUUID(),reason:'Fixture duplicate'})).status).toBe(409);
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual:{...zero,cash:260000}})).status).toBe(409);
  const result=base+'/'+firstId+'/result';
  expect((await useTerminal(f,'post',result).send({status:'unknown'})).status).toBe(422);
  expect((await useTerminal(f,'post',result).send({status:'unknown',note:'Printer output not verified'})).status).toBe(200);
@@ -280,4 +281,5 @@ test('paid order creates exactly two print jobs and print attempt results preser
  expect((await useTerminal(f,'post',base+'/'+secondId+'/result').send({status:'confirmed'})).status).toBe(200);
  const history=(await useTerminal(f,'get','/print-jobs/'+ticket.id)).body.data.attempts;
  expect(history.map(a=>a.status)).toEqual(['confirmed','unknown']);
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual:{...zero,cash:260000}})).status).toBe(201);
 });
