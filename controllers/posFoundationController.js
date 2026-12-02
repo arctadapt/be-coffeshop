@@ -261,4 +261,22 @@ const recoverShift=handle(async(req,res)=>{
   });
   res.sendSuccess(result,'Shift recovery recorded');
 });
-module.exports={listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+// A lost close response is resolved by reading the immutable final snapshot.
+// The original authenticated session and its terminal must still be valid.
+const closedSnapshot=handle(async(req,res)=>{
+  const shiftId=id(req.params.id);
+  const result=await tx(req,async t=>{
+    const terminalId=await terminal(req,t);
+    const [row]=await select("SELECT id,status,closed_at,closing_snapshot FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift AND terminal_id=:terminal AND opened_by=:actor AND opened_session_id=:session AND status IN ('closed','force_closed') AND closing_snapshot IS NOT NULL",{...base(req),shift:shiftId,terminal:terminalId},t);
+    if(!row)throw fail(404);
+    return row;
+  });
+  res.sendSuccess(result,'Final closing snapshot');
+});
+// Recovery candidates expose metadata only, never a frozen expected balance.
+// Self-recovery is excluded even in listing; writes recheck the same boundary.
+const recoveryCandidates=handle(async(req,res)=>{
+  const rows=await select(`SELECT s.id,s.status,s.business_date,s.opened_at,t.label AS terminal_label FROM pos_shifts s JOIN pos_terminals t ON t.id=s.terminal_id AND t.merchant_id=s.merchant_id WHERE s.merchant_id=:merchant AND s.status IN ${activeStatuses} AND s.opened_by<>:actor AND s.cashier_user_id<>:actor ORDER BY s.opened_at DESC,s.id LIMIT 100`,base(req));
+  res.sendSuccess(rows,'Recovery candidates');
+});
+module.exports={closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
