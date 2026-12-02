@@ -187,7 +187,10 @@ const beginClosing=handle(async(req,res)=>{
   const result=await tx(req,async t=>{
     const current=await shift(req,t,await terminal(req,t));
     if(current.status!=='active')throw fail(409);
-    if(req.body?.handover_open_orders===true)await handover.queueForClosing(req,current,t);
+    if(req.body?.daily_close===true){
+      if(req.body?.handover_open_orders===true)throw fail(422);
+      await dailyClosing.initiate(req,current,t);
+    }else if(req.body?.handover_open_orders===true)await handover.queueForClosing(req,current,t);
     const frozen=await freeze(req,current,t);
     const declaration=await declare(req,current,actual,null,t);
     return comparison(frozen,declaration);
@@ -235,7 +238,9 @@ const closeShift=handle(async(req,res)=>{
     if(!cashier||!await verifyPin(req.merchantId,pin,cashier.pin_hash))throw fail(401);
     const frozen=await snapshot(req,current,t),declaration=await latestDeclaration(req,current,t);
     if(!frozen||!declaration||declaration.revision!==req.body.revision)throw fail(409);
-    return finalize(req,current,frozen,declaration,req.body?.reasons,t,'closed');
+    const closed=await finalize(req,current,frozen,declaration,req.body?.reasons,t,'closed');
+    const daily=await dailyClosing.finishFromShift(req,current,t);
+    return daily?{...closed,daily_closing:daily}:closed;
   });
   res.sendSuccess(result,'Shift closed');
 });
