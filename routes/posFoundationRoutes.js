@@ -43,5 +43,8 @@ module.exports=express=>{
   router.get('/orders/:id/qris',pos.qris.list);
   router.post('/orders/:id/qris',manageLimit,pos.qris.create);
   router.post('/orders/:id/qris/:attemptId/reconcile',manageLimit,pos.qris.reconcile);
+  router.get('/gateway/qris/reconciliation',pos.qris.managerList);
+  router.post('/gateway/qris/:attemptId/check',manageLimit,pos.qris.managerCheck);
+  router.post('/gateway/qris/:attemptId/release',pinSession,pinBranch,pos.qris.managerRelease);
   return router;
 };
