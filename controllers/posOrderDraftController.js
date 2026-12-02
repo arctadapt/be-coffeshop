@@ -34,7 +34,12 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const refunded=rupiah(Number(entry.total));if(refunded>paid)throw fail(409);
   return {order:row,payments,total,paid,refunded,net_paid:paid-refunded,remaining:row.status==='voided'?0:total-paid,mode:'manual_qa'};
  }
+ async function assertNoUnresolvedGateway(req,order,t){
+  const [pending]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status<>'settled' LIMIT 1",{...base(req),order},t);
+  if(pending)throw fail(409);
+ }
  async function assertUnpaid(req,order,t){
+  await assertNoUnresolvedGateway(req,order,t);
   if((await paymentRows(req,order,t)).length)throw fail(409);
  }
  const paymentDetail=handle(async(req,res)=>{
@@ -58,6 +63,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
     return {summary:await paymentSummary(row,payments,req,t),created:false};
    }
    if(row.status!=='pending'||row.revision!==revision)throw fail(409);
+   await assertNoUnresolvedGateway(req,order,t);
    const {remaining}=await paymentSummary(row,payments,req,t);
    if(remaining<=0||(method!=='cash'&&tendered>remaining))throw fail(422);
    const amount=Math.min(tendered,remaining),change=tendered-amount;
