@@ -27,10 +27,12 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
  async function paymentRows(req,order,t){
   return select('SELECT '+paymentFields+' FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order ORDER BY created_at,id',{...base(req),order},t);
  }
- function paymentSummary(row,payments){
+ async function paymentSummary(row,payments,req,t){
   const total=rupiah(Number(row.snapshot.total)),paid=rupiah(payments.reduce((sum,p)=>sum+Number(p.amount),0));
   if(paid>total||(row.status==='paid'&&paid!==total))throw fail(409);
-  return {order:row,payments,total,paid,remaining:total-paid,mode:'manual_qa'};
+  const [entry]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_refunds WHERE merchant_id=:merchant AND order_id=:order',{...base(req),order:row.id},t);
+  const refunded=rupiah(Number(entry.total));if(refunded>paid)throw fail(409);
+  return {order:row,payments,total,paid,refunded,net_paid:paid-refunded,remaining:row.status==='voided'?0:total-paid,mode:'manual_qa'};
  }
  async function assertUnpaid(req,order,t){
   if((await paymentRows(req,order,t)).length)throw fail(409);
@@ -39,7 +41,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const order=id(req.params.id);
   const result=await tx(req,async t=>{
    const current=await active(req,t),row=await read(req,current,order,t);
-   return paymentSummary(row,await paymentRows(req,order,t));
+   return paymentSummary(row,await paymentRows(req,order,t),req,t);
   });res.sendSuccess(result,'POS payment summary');
  });
  const recordPayment=handle(async(req,res)=>{
@@ -53,10 +55,10 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const old=payments.find(p=>p.id===paymentId);
    if(old){
     if(old.method!==method||Number(old.tendered)!==tendered||old.reference!==reference||old.order_revision!==revision)throw fail(409);
-    return {summary:paymentSummary(row,payments),created:false};
+    return {summary:await paymentSummary(row,payments,req,t),created:false};
    }
    if(row.status!=='pending'||row.revision!==revision)throw fail(409);
-   const {remaining}=paymentSummary(row,payments);
+   const {remaining}=await paymentSummary(row,payments,req,t);
    if(remaining<=0||(method!=='cash'&&tendered>remaining))throw fail(422);
    const amount=Math.min(tendered,remaining),change=tendered-amount;
    // Synthetic receipt fixtures must never be mixed with attributed QA payment records.
@@ -66,7 +68,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    if(!entry)throw fail(409);
    const [updated]=await select("UPDATE pos_order_drafts SET status=CASE WHEN :remaining = 0 THEN 'paid' ELSE 'pending' END,paid_at=CASE WHEN :remaining = 0 THEN now() ELSE NULL END,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order RETURNING "+fields,{...scope(req,current),order,remaining:remaining-amount},t);
    await audit(req,'payment.manual_qa_recorded',{order_id:order,payment_id:entry.id,method,amount,change_amount:change,cashier_user_id:current.cashier_user_id},t,current.id);
-   return {summary:paymentSummary(updated,[...payments,entry]),created:true};
+   return {summary:await paymentSummary(updated,[...payments,entry],req,t),created:true};
   });res.sendSuccess(result.summary,'Manual QA payment recorded',result.created?201:200);
  });
  async function priced(body,req,t){
@@ -109,13 +111,13 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return {page,limit,orders};
   });res.sendSuccess(result,'Pending POS orders');
  });
- const detail=handle(async(req,res)=>res.sendSuccess(await tx(req,async t=>{const row=await read(req,await active(req,t),id(req.params.id),t);return {...row,payment_received:paymentSummary(row,await paymentRows(req,row.id,t)).paid};}),'POS order detail'));
+ const detail=handle(async(req,res)=>res.sendSuccess(await tx(req,async t=>{const row=await read(req,await active(req,t),id(req.params.id),t);return {...row,payment_received:(await paymentSummary(row,await paymentRows(req,row.id,t),req,t)).paid};}),'POS order detail'));
  const create=handle(async(req,res)=>{
   const order=id(req.body?.idempotency_id),body=orderBody(req.body,clean),hash=digest(body);
   const result=await tx(req,async t=>{
    const current=await active(req,t),args={...scope(req,current),order,hash};
    const [existing]=await select('SELECT '+fields+',initial_request_hash FROM pos_order_drafts WHERE id=:order AND merchant_id=:merchant AND shift_id=:shift FOR UPDATE',args,t);
-   if(existing){if(existing.initial_request_hash!==hash)throw fail(409);delete existing.initial_request_hash;return {row:{...existing,payment_received:paymentSummary(existing,await paymentRows(req,existing.id,t)).paid},created:false};}
+   if(existing){if(existing.initial_request_hash!==hash)throw fail(409);delete existing.initial_request_hash;return {row:{...existing,payment_received:(await paymentSummary(existing,await paymentRows(req,existing.id,t),req,t)).paid},created:false};}
    const snapshot=await priced(body,req,t);
    assertQuote(req,current,body,snapshot);
    const [row]=await select('INSERT INTO pos_order_drafts(id,merchant_id,shift_id,cashier_user_id,customer_name,order_type,initial_request_hash,snapshot) VALUES(:order,:merchant,:shift,:cashier,:customer,:type,:hash,CAST(:snapshot AS jsonb)) ON CONFLICT DO NOTHING RETURNING '+fields,{...args,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);

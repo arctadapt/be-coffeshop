@@ -189,3 +189,51 @@ test('manual QA split payment locks the order, records net receipts and reconcil
  const closing=await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}});
  expect(closing.status).toBe(200);expect(closing.body.data.closing_snapshot).toMatchObject({mode:'manual_qa',expected:actual,canFinalize:true});
 });
+
+async function refundableFixture(partial=false){
+ const f=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Refund fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Fixture drink',price:100000});
+ const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture refund',order_type:'takeaway',products:[{id:product.id,qty:1,addons:[]}]};
+ const quote=await useTerminal(f,'post','/orders/quote').send(body);expect(quote.status).toBe(200);body.quote_hash=quote.body.data.quote_hash;
+ expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(201);
+ const path='/orders/'+orderId+'/payments';
+ const cash=await useTerminal(f,'post',path).send({idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'cash',tendered:40000});
+ expect(cash.status).toBe(201);
+ const qris=await useTerminal(f,'post',path).send({idempotency_id:randomUUID(),revision:2,mode:'manual_qa',confirmed:true,method:'qris',tendered:partial?20000:60000,reference:'fixture-'+randomUUID()});
+ expect(qris.status).toBe(201);
+ expect((await auth(f,'put','/manager/pin',f.managerToken).send({pin:'456789',password})).status).toBe(200);
+ return {...f,orderId,payments:qris.body.data.payments};
+}
+test('manager refund is scoped, bounded, idempotent and netted against original shift',async()=>{
+ const f=await refundableFixture(),other=await openedFixture();
+ const path='/orders/'+f.orderId+'/refunds';
+ const get=(token=f.managerToken)=>auth(f,'get',path,token);
+ const refund=body=>auth(f,'post',path,f.managerToken).send(body);
+ const list=await auth(f,'get','/refund-candidates',f.managerToken);expect(list.status).toBe(200);expect(list.body.data.orders.map(o=>o.id)).toContain(f.orderId);
+ expect((await get(f.token)).status).toBe(403);
+ expect((await auth(other,'get',path)).status).toBe(404);
+ const initial=await get();expect(initial.status).toBe(200);expect(initial.body.data).toMatchObject({paid:100000,refunded:0,refundable:100000});
+ const cash=f.payments.find(p=>p.method==='cash'),qris=f.payments.find(p=>p.method==='qris');
+ const request={idempotency_id:randomUUID(),kind:'refund',revision:3,manager_pin:'456789',reason:'Fixture refund',mode:'manual_qa',confirmed:true,entries:[{payment_id:cash.id,amount:10000},{payment_id:qris.id,amount:15000,reference:'refund-'+randomUUID()}]};
+ expect((await refund({...request,manager_pin:'009999'})).status).toBe(401);
+ expect((await refund({...request,entries:[{payment_id:cash.id,amount:40001}]})).status).toBe(422);
+ const applied=await refund(request);expect(applied.status).toBe(201);expect(applied.body.data).toMatchObject({paid:100000,refunded:25000,refundable:75000,order:{status:'paid',revision:4}});
+ const replay=await refund(request);expect(replay.status).toBe(200);expect(replay.body.data).toEqual(applied.body.data);
+ const actual={...zero,cash:230000,qris:45000};
+ const closing=await useTerminal(f,'post','/shifts/closing').send({actual});expect(closing.status).toBe(201);
+ expect(closing.body.data).toMatchObject({expected:actual,differences:zero,components:{received:{...zero,cash:40000,qris:60000},refunded:{...zero,cash:10000,qris:15000}}});
+ expect((await get()).status).toBe(409);
+});
+test('void of partially paid order is all-or-nothing and unlocks closing without deleting receipts',async()=>{
+ const f=await refundableFixture(true),path='/orders/'+f.orderId+'/refunds';
+ const cash=f.payments.find(p=>p.method==='cash'),qris=f.payments.find(p=>p.method==='qris');
+ const request={idempotency_id:randomUUID(),kind:'void',revision:3,manager_pin:'456789',reason:'Fixture void',mode:'manual_qa',confirmed:true,entries:[{payment_id:cash.id,amount:40000},{payment_id:qris.id,amount:20000,reference:'void-'+randomUUID()}]};
+ const refund=body=>auth(f,'post',path,f.managerToken).send(body);
+ expect((await refund({...request,kind:'refund'})).status).toBe(409);
+ expect((await refund({...request,entries:[request.entries[0]]})).status).toBe(422);
+ const result=await refund(request);expect(result.status).toBe(201);expect(result.body.data).toMatchObject({paid:60000,refunded:60000,refundable:0,order:{status:'voided',revision:4}});
+ expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
+ const detail=await useTerminal(f,'get','/orders/'+f.orderId+'/payments');expect(detail.body.data.remaining).toBe(0);expect(detail.body.data.payments).toHaveLength(2);
+ const actual={...zero,cash:200000};const closing=await useTerminal(f,'post','/shifts/closing').send({actual});expect(closing.status).toBe(201);expect(closing.body.data.expected).toEqual(actual);
+});
