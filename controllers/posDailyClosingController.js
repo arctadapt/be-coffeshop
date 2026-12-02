@@ -18,13 +18,13 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
   const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor FOR UPDATE',base(req),t);
   if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
  }
- async function inspect(req,date,t){
+ async function inspect(req,date,t,excluded=null){
   const cfg=await settings(req,t);
   if(date>cfg.today)throw fail(422);
-  const args={...base(req),date};
+  const args={...base(req),date,excluded};
   const [counts]=await select(`SELECT
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND business_date=:date) AS shift_count,
-    (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND status IN ('active','closing','needs_review')) AS unresolved_shifts,
+    (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND status IN ('active','closing','needs_review') AND id IS DISTINCT FROM CAST(:excluded AS uuid)) AS unresolved_shifts,
     (SELECT count(*)::int FROM pos_order_drafts o JOIN pos_shifts s ON s.merchant_id=o.merchant_id AND s.id=COALESCE(o.service_shift_id,o.shift_id) WHERE o.merchant_id=:merchant AND o.status='pending' AND s.business_date<=:date) AS pending_orders,
     (SELECT count(*)::int FROM pos_order_handovers WHERE merchant_id=:merchant AND business_date<=:date AND target_shift_id IS NULL) AS queued_handovers,
     (SELECT count(*)::int FROM pos_qris_attempts WHERE merchant_id=:merchant AND status NOT IN ('settled','released')) AS unresolved_gateway,
@@ -34,7 +34,7 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
     (SELECT count(*)::int FROM pos_shifts WHERE merchant_id=:merchant AND business_date=:date AND (opened_by=:actor OR cashier_user_id=:actor)) AS own_shifts`,args,t);
   const blockers=[];
   if(!counts.shift_count)blockers.push('no_shifts');
-  for(const k of ['unresolved_shifts','pending_orders','queued_handovers','unresolved_gateway','open_print_attempts','legacy_transactions','unclosed_prior_dates','own_shifts'])if(counts[k])blockers.push(k);
+  for(const k of ['unresolved_shifts','pending_orders','queued_handovers','unresolved_gateway','open_print_attempts','legacy_transactions','unclosed_prior_dates'])if(counts[k])blockers.push(k);
   return {cfg,counts,blockers};
  }
  async function build(req,date,t){
@@ -44,12 +44,39 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
   const summary=summarizeDay(rows,date);
   return {...result,summary,review_hash:reviewHash(summary)};
  }
+ async function intent(req,date,t){
+  const [row]=await select('SELECT business_date,shift_id,initiated_by,initiated_at FROM pos_daily_closing_intents WHERE merchant_id=:merchant AND business_date=:date FOR UPDATE',{...base(req),date},t);
+  return row||null;
+ }
+ async function initiate(req,current,t){
+  const date=dayValue(String(current.business_date));
+  const b=await inspect(req,date,t,current.id);
+  if(current.status!=='active'||b.cfg.operating_status!=='open'||b.blockers.length||await read(req,date,t)||await intent(req,date,t))throw fail(409);
+  await exec('INSERT INTO pos_daily_closing_intents(merchant_id,business_date,shift_id,initiated_by) VALUES(:merchant,:date,:shift,:actor)',{...base(req),date,shift:current.id},t);
+  await exec("UPDATE pos_branch_settings SET operating_status='closing',updated_at=now() WHERE merchant_id=:merchant",base(req),t);
+  await audit(req,'day.closing_started',{business_date:date},t,current.id);
+ }
+ async function write(req,date,b,reason,source,t){
+  if(b.blockers.length)throw fail(409);
+  const [row]=await select('INSERT INTO pos_daily_closings(id,merchant_id,business_date,finalized_by,reason,snapshot) VALUES(:id,:merchant,:date,:actor,:reason,CAST(:snapshot AS jsonb)) RETURNING '+fields,{...base(req),id:randomUUID(),date,reason,snapshot:JSON.stringify({...b.summary,review_hash:b.review_hash,source_shift_id:source})},t);
+  await exec("UPDATE pos_branch_settings SET operating_status='closed',updated_at=now() WHERE merchant_id=:merchant",base(req),t);
+  await audit(req,'day.finalized',{business_date:date,daily_closing_id:row.id,shift_count:b.summary.total.shift_count,review_hash:b.review_hash},t,source);
+  return row;
+ }
+ async function finishFromShift(req,current,t){
+  const date=dayValue(String(current.business_date)),pending=await intent(req,date,t);
+  if(!pending)return null;
+  if(pending.shift_id!==current.id||pending.initiated_by!==req.user.id||req.body?.daily_close_confirmed!==true)throw fail(409);
+  const b=await build(req,date,t);
+  if(b.cfg.operating_status!=='closing'||b.blockers.length)throw fail(409);
+  return write(req,date,b,'Last cashier confirmed daily closing',current.id,t);
+ }
  const preview=handle(async(req,res)=>{
   const date=dayValue(req.params.date);
   const result=await tx(req,async t=>{
    const saved=await read(req,date,t);if(saved)return {business_date:date,status:'closed',closing:saved};
-   const b=await build(req,date,t);
-   return {business_date:date,status:'open',counts:b.counts,blockers:b.blockers,summary:b.summary,review_hash:b.review_hash,can_finalize:b.blockers.length===0};
+   const b=await build(req,date,t),pending=await intent(req,date,t);
+   return {business_date:date,status:pending?'closing':'open',closing_shift_id:pending?.shift_id??null,counts:b.counts,blockers:b.blockers,summary:b.summary,review_hash:b.review_hash,can_finalize:b.blockers.length===0};
   });res.sendSuccess(result,'Daily closing preview');
  });
  const detail=handle(async(req,res)=>{
@@ -61,19 +88,21 @@ module.exports=({tx,select,exec,base,handle,clean,audit})=>{
   });res.sendSuccess(result,'Daily closing snapshot');
  });
  const finalize=handle(async(req,res)=>{
+  // Only exceptional recovery of a force-closed last shift uses manager approval.
   const date=dayValue(req.params.date),pin=req.body?.manager_pin,hash=req.body?.review_hash,reason=clean(req.body?.reason,500);
   if(!pinFormat(pin)||req.body?.confirmed!==true||typeof hash!=='string'||!(/^[0-9a-f]{64}$/).test(hash))throw fail(422);
   const result=await tx(req,async t=>{
    await approval(req,pin,t);
    const old=await read(req,date,t);
    if(old){if(old.finalized_by!==req.user.id||old.reason!==reason||old.snapshot.review_hash!==hash)throw fail(409);return {row:old,created:false};}
+   const pending=await intent(req,date,t);
+   if(!pending)throw fail(409);
+   const [source]=await select("SELECT status,opened_by,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift",{...base(req),shift:pending.shift_id},t);
+   if(!source||source.status!=='force_closed'||source.opened_by===req.user.id||source.cashier_user_id===req.user.id)throw fail(403);
    const b=await build(req,date,t);
-   if(b.blockers.length||b.review_hash!==hash)throw fail(409);
-   const [row]=await select('INSERT INTO pos_daily_closings(id,merchant_id,business_date,finalized_by,reason,snapshot) VALUES(:id,:merchant,:date,:actor,:reason,CAST(:snapshot AS jsonb)) RETURNING '+fields,{...base(req),id:randomUUID(),date,reason,snapshot:JSON.stringify({...b.summary,review_hash:hash})},t);
-   if(date===b.cfg.today)await exec("UPDATE pos_branch_settings SET operating_status='closed',updated_at=now() WHERE merchant_id=:merchant",base(req),t);
-   await audit(req,'day.finalized',{business_date:date,daily_closing_id:row.id,shift_count:b.summary.total.shift_count,review_hash:hash},t);
-   return {row,created:true};
+   if(b.cfg.operating_status!=='closing'||b.blockers.length||b.review_hash!==hash)throw fail(409);
+   return {row:await write(req,date,b,reason,pending.shift_id,t),created:true};
   });res.sendSuccess(result.row,'Daily closing finalized',result.created?201:200);
  });
- return {preview,detail,finalize};
+ return {preview,detail,finalize,initiate,finishFromShift};
 };
