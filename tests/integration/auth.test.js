@@ -1,6 +1,12 @@
+require('../setup/guard').assertTestDatabase();
+jest.mock('../../utils/sendResetPasswordEmail',()=>({sendResetPasswordEmail:jest.fn().mockResolvedValue(undefined)}));
+const {sendResetPasswordEmail}=require('../../utils/sendResetPasswordEmail');
+const db=require('../../models');
+const bcrypt=require('bcryptjs');
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
 const request = require('supertest');
 const app = require('../../app');
-const path = require('path');
+
 const {
   seedSubscribe,
   seedMerchant,
@@ -22,7 +28,10 @@ describe('AUTH API', () => {
     InvalidUserSchedule,
     adminAccessToken;
 
+  beforeEach(async()=>{await db.sequelize.query('TRUNCATE TABLE request_rate_limits');sendResetPasswordEmail.mockClear();});
+  const originalResetUrl=process.env.RESET_PASSWORD_URL;
   beforeAll(async () => {
+    process.env.RESET_PASSWORD_URL='https://example.invalid/reset';
     newSubscribe = await seedSubscribe();
     newMerchant = await seedMerchant();
     newShift = await seedShift({
@@ -48,6 +57,8 @@ describe('AUTH API', () => {
 
   afterAll(async () => {
     await deleteTableRecord(['user', 'subscribe', 'master_shift', 'merchant']);
+    if(originalResetUrl===undefined)delete process.env.RESET_PASSWORD_URL;else process.env.RESET_PASSWORD_URL=originalResetUrl;
+    await db.sequelize.close();
   });
 
   // Register
@@ -63,8 +74,7 @@ describe('AUTH API', () => {
         message: 'Validation error',
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'Invalid value',
+            msg: 'Invalid field',
             path: 'firstName',
             location: 'body',
           }),
@@ -83,8 +93,7 @@ describe('AUTH API', () => {
         message: 'Validation error',
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'Username has been registerd, please use another username!',
+            msg: 'Invalid field',
             path: 'userName',
             location: 'body',
           }),
@@ -96,15 +105,14 @@ describe('AUTH API', () => {
       const res = await request(app)
         .post('/v1/auth/register')
         .set('Content-Type', 'multipart/form-data')
-        .attach('logo', path.resolve(__dirname, '../files/dummy.txt'));
+        .attach('logo', Buffer.from('invalid image'), 'bad.png');
 
       expectStandardResponse(res, {
         status: 422,
         message: 'Validation error',
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'File type must be jpeg, png, or webp',
+            msg: 'Invalid field',
             path: 'logo',
             location: 'body',
           }),
@@ -123,8 +131,7 @@ describe('AUTH API', () => {
         message: 'Validation error',
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'Subscribe not found!',
+            msg: 'Invalid field',
             path: 'subscribe_id',
             location: 'body',
           }),
@@ -146,7 +153,7 @@ describe('AUTH API', () => {
         .field('address', 'indonesia')
         .field('phone', '123456789')
         .field('subscribe_id', newSubscribe.id)
-        .attach('logo', path.resolve(__dirname, '../files/dummy.png'));
+        .attach('logo', png, 'fixture.png');
 
       expectStandardResponse(res, {
         status: 201,
@@ -175,8 +182,7 @@ describe('AUTH API', () => {
       expect(res.body.errors).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: `Username is required`,
+            msg: 'Invalid field',
             path: 'userName',
             location: 'body',
           }),
@@ -194,8 +200,7 @@ describe('AUTH API', () => {
       expect(res.body.errors).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'Invalid username.',
+            msg: 'Invalid field',
             path: 'userName',
             location: 'body',
           }),
@@ -203,7 +208,7 @@ describe('AUTH API', () => {
       );
     });
 
-    test('should fail if user subscribe is expired', async () => {
+    test('expired owner can authenticate for renewal but has no tenant access', async () => {
       const res = await request(app)
         .post('/v1/auth/login')
         .set('Content-Type', 'application/json')
@@ -211,16 +216,12 @@ describe('AUTH API', () => {
           userName: InvalidUserSubscribe.payload.userName,
           password: InvalidUserSubscribe.payload.password,
         });
-
-      expectStandardResponse(res, {
-        status: 403,
-        message: 'Subscribe is expired, please renew your subscription',
-        data: expect.objectContaining({
-          snapToken: expect.any(String),
-          redirectUrl: expect.any(String),
-        }),
-        errors: [],
-      });
+      expect(res.status).toBe(200);
+      const token=res.body.data.token;
+      const profile=await request(app).get('/v1/auth/me').set('Authorization','Bearer '+token);
+      expect(profile.status).toBe(200);
+      expect(profile.body.data.merchant).toEqual([]);
+      expect((await request(app).get('/v1/category').set('Authorization','Bearer '+token).set('x-merchant-id',newMerchant.id)).status).toBe(403);
     });
 
     test('should fail if user with role ( Store Staff ) is login not same as schedule', async () => {
@@ -238,9 +239,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            value: 'storestaff',
-            msg: 'You are not allowed to login out of your shift schedules!',
+            msg: 'Invalid field',
             path: 'userName',
             location: 'body',
           }),
@@ -268,6 +267,14 @@ describe('AUTH API', () => {
     });
   });
 
+  test('repeated recovery requests are rate limited', async()=>{
+    const email='missing@example.invalid';
+    for(let i=0;i<5;i++)expect((await request(app).post('/v1/auth/forgot-password').send({email})).status).toBe(200);
+    const blocked=await request(app).post('/v1/auth/forgot-password').send({email});
+    expect(blocked.status).toBe(429);
+    expect(blocked.headers['retry-after']).toBeDefined();
+  });
+
   // Refresh Token
   describe('POST /auth/refresh', () => {
     test('should fail if field is empty', async () => {
@@ -278,7 +285,7 @@ describe('AUTH API', () => {
 
       expectStandardResponse(res, {
         status: 401,
-        message: 'Access denied!',
+        message: 'Authentication required or session expired',
         data: [],
         errors: [],
       });
@@ -294,7 +301,7 @@ describe('AUTH API', () => {
 
       expectStandardResponse(res, {
         status: 401,
-        message: 'Access denied!',
+        message: 'Authentication required or session expired',
         data: [],
         errors: [],
       });
@@ -377,8 +384,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'Email is required',
+            msg: 'Invalid field',
             path: 'email',
             location: 'body',
           }),
@@ -398,8 +404,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'Invalid email address',
+            msg: 'Invalid field',
             path: 'email',
             location: 'body',
           }),
@@ -407,25 +412,14 @@ describe('AUTH API', () => {
       });
     });
 
-    test('should fail if email is not found', async () => {
+    test('unknown email gets generic success without delivery', async () => {
       const res = await request(app)
         .post('/v1/auth/forgot-password')
         .set('Content-Type', 'application/json')
         .send({ email: 'Kb5w0@example.com' });
-
-      expectStandardResponse(res, {
-        status: 422,
-        message: 'Validation error',
-        data: [],
-        errors: expect.arrayContaining([
-          expect.objectContaining({
-            type: 'field',
-            msg: 'Email not found!',
-            path: 'email',
-            location: 'body',
-          }),
-        ]),
-      });
+      expect(res.status).toBe(200);
+      expect(res.body.message).toBe('If the account exists, a reset code will be sent');
+      expect(sendResetPasswordEmail).not.toHaveBeenCalled();
     });
 
     test('should success send otp forgot password', async () => {
@@ -436,10 +430,17 @@ describe('AUTH API', () => {
 
       expectStandardResponse(res, {
         status: 200,
-        message: 'OTP successfully sent to your email',
+        message: 'If the account exists, a reset code will be sent',
         data: [],
         errors: [],
       });
+      expect(sendResetPasswordEmail).toHaveBeenCalledTimes(1);
+      const [email,otp,url]=sendResetPasswordEmail.mock.calls[0];
+      expect(email).toBe(adminUser.payload.email);
+      expect(otp).toMatch(/^\d{6}$/);
+      expect(url).toMatch(/^https:\/\/example\.invalid\/reset\//);
+      const stored=await db.user_password_reset.findOne({where:{user_id:adminUser.result.id}});
+      expect(stored.otp).not.toBe(otp);
     }, 10000);
   });
 
@@ -455,7 +456,7 @@ describe('AUTH API', () => {
     });
 
     afterAll(async () => {
-      await deleteTableRecord(['user_reset_password']);
+      await deleteTableRecord(['user_password_reset']);
     });
 
     test('should fail if token is invalid', async () => {
@@ -466,7 +467,7 @@ describe('AUTH API', () => {
 
       expectStandardResponse(res, {
         status: 404,
-        message: 'Token is invalid or has expired',
+        message: 'Resource not found',
         data: [],
         errors: [],
       });
@@ -507,9 +508,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            value: 'invalid-token',
-            msg: 'Verification failed!',
+            msg: 'Invalid field',
             path: 'token',
             location: 'params',
           }),
@@ -526,7 +525,7 @@ describe('AUTH API', () => {
       const res = await request(app)
         .post(`/v1/auth/check-token-pin/${userResetPass.reset_token}`)
         .set('Content-Type', 'application/json')
-        .send({ otp: userResetPass.otp });
+        .send({ otp: '123456' });
 
       expectStandardResponse(res, {
         status: 422,
@@ -534,9 +533,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            value: userResetPass.reset_token,
-            msg: 'Token was not found or has expired',
+            msg: 'Invalid field',
             path: 'token',
             location: 'params',
           }),
@@ -553,7 +550,7 @@ describe('AUTH API', () => {
       const res = await request(app)
         .post(`/v1/auth/check-token-pin/${userResetPass.reset_token}`)
         .set('Content-Type', 'application/json')
-        .send({ otp: userResetPass.otp });
+        .send({ otp: '123456' });
 
       expectStandardResponse(res, {
         status: 200,
@@ -584,9 +581,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            value: 'invalid-token',
-            msg: 'Verification failed!',
+            msg: 'Invalid field',
             path: 'token',
             location: 'params',
           }),
@@ -611,9 +606,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            value: userResetPass.reset_token,
-            msg: 'Token was not found or has expired',
+            msg: 'Invalid field',
             path: 'token',
             location: 'params',
           }),
@@ -631,7 +624,7 @@ describe('AUTH API', () => {
         .post(`/v1/auth/reset-password/${userResetPass.reset_token}`)
         .set('Content-Type', 'application/json')
         .send({
-          otp: userResetPass.otp,
+          otp: '123456',
           newPassword: '12345678',
           passwordConfirmation: '123456789',
         });
@@ -642,8 +635,7 @@ describe('AUTH API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'Password confirmation does not match password',
+            msg: 'Invalid field',
             path: 'passwordConfirmation',
             location: 'body',
           }),
@@ -661,7 +653,7 @@ describe('AUTH API', () => {
         .post(`/v1/auth/reset-password/${userResetPass.reset_token}`)
         .set('Content-Type', 'application/json')
         .send({
-          otp: userResetPass.otp,
+          otp: '123456',
           newPassword: '12345678',
           passwordConfirmation: '12345678',
         });
@@ -672,6 +664,9 @@ describe('AUTH API', () => {
         data: [],
         errors: [],
       });
+      await adminUser.result.reload();
+      expect(await bcrypt.compare('12345678',adminUser.result.password)).toBe(true);
+      expect(await db.user_password_reset.count({where:{user_id:adminUser.result.id}})).toBe(0);
     });
   });
 });
