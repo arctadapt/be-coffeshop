@@ -29,7 +29,7 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
  }
  async function summary(req,row,t){
   const args={...base(req),order:row.id,shift:row.shift_id};
-  const payments=await select(`SELECT p.id,p.method,p.amount,p.reference,p.created_at,
+  const payments=await select(`SELECT p.id,p.method,p.mode,p.amount,p.reference,p.created_at,
     COALESCE((SELECT SUM(r.amount) FROM pos_refunds r WHERE r.payment_id=p.id),0)::text AS refunded
     FROM pos_payments p WHERE p.merchant_id=:merchant AND p.order_id=:order AND p.shift_id=:shift ORDER BY p.created_at,p.id`,args,t);
   if(!payments.length)throw fail(409);
@@ -62,11 +62,13 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
    const [old]=await select('SELECT request_hash,manager_user_id FROM pos_refund_operations WHERE id=:operation AND merchant_id=:merchant AND order_id=:order AND shift_id=:shift',args,t);
    if(old){if(old.request_hash!==requestHash||old.manager_user_id!==req.user.id)throw fail(409);return {summary:await summary(req,row,t),created:false};}
    if(row.revision!==revision||!['pending','paid'].includes(row.status)||(kind==='refund'&&row.status!=='paid'))throw fail(409);
+   const [gateway]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status<>'settled' LIMIT 1",args,t);
+   if(gateway)throw fail(409);
    const prior=await summary(req,row,t);
    if(!prior.refundable)throw fail(409);
    for(const e of entries){
     const payment=prior.payments.find(p=>p.id===e.payment_id);
-    if(!payment||e.amount>payment.refundable)throw fail(422);
+    if(!payment||payment.mode!=='manual_qa'||e.amount>payment.refundable)throw fail(422);
     if((payment.method==='cash'&&e.reference!==null)||(payment.method!=='cash'&&(!e.reference||e.reference===payment.reference)))throw fail(422);
    }
    if(kind==='void'&&entries.reduce((s,e)=>s+e.amount,0)!==prior.refundable)throw fail(422);
