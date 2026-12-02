@@ -11,6 +11,7 @@ const manageLimit=rateLimit({name:'pos-manage',max:20,windowSeconds:900,identity
 module.exports=express=>{
   const router=express.Router();
   router.use((req,res,next)=>enabled()?next():next({status:404}));
+  router.post('/gateway/qris/webhook',pos.qris.webhook);
   router.use(authenticateJWT,authorize(roles),tenant.requireActiveTenant,tenant.merchantHeader);
   router.get('/terminals',pos.listTerminals);
   router.post('/terminals',manageLimit,pos.createTerminal);
@@ -39,5 +40,8 @@ module.exports=express=>{
   router.post('/orders/:id/cancel',pos.orderDrafts.cancel);
   router.get('/orders/:id/payments',pos.orderDrafts.paymentDetail);
   router.post('/orders/:id/payments',pos.orderDrafts.recordPayment);
+  router.get('/orders/:id/qris',pos.qris.list);
+  router.post('/orders/:id/qris',manageLimit,pos.qris.create);
+  router.post('/orders/:id/qris/:attemptId/reconcile',manageLimit,pos.qris.reconcile);
   return router;
 };
