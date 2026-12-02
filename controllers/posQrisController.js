@@ -36,7 +36,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,audit})=>{
    const {remote,state}=verified;
    const latest=gateway.verifyRemote(row,remote);
    if(latest!==state)throw fail(409);
-   if(row.status==='settled')return row;
+   if(row.status==='settled')return ['review','failed'].includes(state)?update(row,t,'review',remote.transaction_id,null):row;
    if(row.status==='review')return row;
    if(state!=='settled'){
     // An old pending status must not overwrite terminal failure.
