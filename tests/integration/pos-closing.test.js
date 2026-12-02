@@ -114,6 +114,14 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  expect((await useTerminal(other,'get','/catalog')).body.data.products).toEqual([]);
  const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture customer',order_type:'dine_in',products:[{id:product.id,qty:2,price:1,addons:[{id:addon.id,qty:2,price:1}]}]};
  expect((await useTerminal(other,'post','/orders').send({...body,idempotency_id:randomUUID()})).status).toBe(404);
+ const quote=await useTerminal(f,'post','/orders/quote').send(body);expect(quote.status).toBe(200);
+ expect(quote.body.data.snapshot.total).toBe(66000);
+ expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(409);
+ body.quote_hash=quote.body.data.quote_hash;
+ await product.update({price:26000});
+ expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(409);
+ expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
+ await product.update({price:25000});
  const created=await useTerminal(f,'post','/orders').send(body);expect(created.status).toBe(201);
  expect(created.body.data).toMatchObject({id:orderId,shift_id:f.shift.id,status:'pending',revision:1,snapshot:{subtotal:60000,total_tax:6000,total:66000}});
  expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(200);
@@ -122,6 +130,8 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  const list=await useTerminal(f,'get','/orders');expect(list.body.data.orders.map(o=>o.id)).toEqual([orderId]);
  expect((await useTerminal(f,'post','/shifts/closing').send({actual:{...zero,cash:200000}})).status).toBe(409);
  const revised={...body,revision:1,order_type:'takeaway',products:[{id:product.id,qty:1,addons:[]}]};
+ const updatedQuote=await useTerminal(f,'post','/orders/quote').send(revised);expect(updatedQuote.status).toBe(200);
+ revised.quote_hash=updatedQuote.body.data.quote_hash;
  const edit=await useTerminal(f,'put','/orders/'+orderId).send(revised);expect(edit.status).toBe(200);
  expect(edit.body.data).toMatchObject({order_type:'takeaway',revision:2,snapshot:{total:27500}});
  expect((await useTerminal(f,'put','/orders/'+orderId).send(revised)).status).toBe(409);
