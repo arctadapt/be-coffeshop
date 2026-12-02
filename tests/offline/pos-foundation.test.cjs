@@ -1,0 +1,12 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {businessDate,pinFormat,rupiah,expectedClosing,reconcile,canStartCheckout}=require('../../utils/posFoundation');
+const zero={cash:0,qris:0,debit:0,credit:0,transfer:0};
+test('PIN format preserves leading zeros',()=>{assert.equal(pinFormat('001234'),true);for(const value of [123456,'12345','1234567','abcdef','12345 '])assert.equal(pinFormat(value),false);});
+test('money is integer IDR and rejects invalid values',()=>{assert.equal(rupiah(0),0);for(const value of [-1,1.5,'100',Infinity,2147483648])assert.throws(()=>rupiah(value));});
+test('business date crosses midnight before configured cutoff',()=>{assert.equal(businessDate(new Date('2026-12-02T19:59:00Z'),'Asia/Jakarta','03:00'),'2026-12-02');assert.equal(businessDate(new Date('2026-12-02T20:00:00Z'),'Asia/Jakarta','03:00'),'2026-12-03');assert.throws(()=>businessDate(new Date(),'invalid/zone','03:00'));});
+test('cash reconciliation excludes opening and movement from sales',()=>{const expected=expectedClosing({openingCash:200000,received:{...zero,cash:850000,qris:1250000},refunded:{...zero,cash:25000},cashIn:100000,cashOut:50000});assert.deepEqual(expected,{...zero,cash:1075000,qris:1250000});const actual={...expected,cash:1070000};assert.deepEqual(reconcile(expected,actual).missingReasons,['cash']);assert.equal(reconcile(expected,actual,{cash:'Fixture cash difference'}).canFinalize,true);});
+test('noncash net refund and negative expected cash are visible',()=>{const expected=expectedClosing({openingCash:0,received:zero,refunded:{...zero,qris:500},cashIn:0,cashOut:100});assert.deepEqual(expected,{...zero,cash:-100,qris:-500});assert.equal(reconcile(expected,{...zero,qris:-500}).canFinalize,false);});
+test('closing requires complete method declarations and integer values',()=>{assert.throws(()=>reconcile(zero,{cash:0}));assert.throws(()=>reconcile(zero,{...zero,cash:-1}));assert.throws(()=>reconcile(zero,{...zero,debit:1.1}));});
+test('new checkout requires open store and active shift',()=>{assert.equal(canStartCheckout('open',1),true);for(const [status,count] of [['closed',1],['closing',1],['open',0],['open',-1]])assert.equal(canStartCheckout(status,count),false);});
