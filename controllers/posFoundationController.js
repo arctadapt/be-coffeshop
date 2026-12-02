@@ -169,7 +169,7 @@ function comparison(frozen,declaration,reasons){return {mode:frozen.mode,revisio
 async function freeze(req,current,t){
   const [openPrint]=await select("SELECT id FROM pos_print_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status='started' LIMIT 1",{...base(req),shift:current.id},t);
   if(openPrint)throw fail(409);
-  const [unresolvedGateway]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status NOT IN ('settled','released') LIMIT 1",{...base(req),shift:current.id},t);
+  const [unresolvedGateway]=await select("SELECT q.id FROM pos_qris_attempts q JOIN pos_order_drafts o ON o.id=q.order_id AND o.merchant_id=q.merchant_id WHERE q.merchant_id=:merchant AND (q.shift_id=:shift OR o.service_shift_id=:shift) AND q.status NOT IN ('settled','released') LIMIT 1",{...base(req),shift:current.id},t);
   if(unresolvedGateway)throw fail(409);
   const [pending]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND status='pending' LIMIT 1",{...base(req),shift:current.id},t);
   if(pending)throw fail(409);
