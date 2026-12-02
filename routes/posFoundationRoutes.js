@@ -24,6 +24,8 @@ module.exports=express=>{
   router.post('/shifts/closing/revise',pos.reviseClosing);
   router.post('/shifts/close',pinSession,pinBranch,pos.closeShift);
   router.put('/manager/pin',pinSession,pinBranch,pos.setManagerPin);
+  router.get('/shifts/recovery-candidates',pos.recoveryCandidates);
+  router.get('/shifts/:id/closing-snapshot',pos.closedSnapshot);
   router.post('/shifts/:id/recover',pinSession,pinBranch,pos.recoverShift);
   return router;
 };
