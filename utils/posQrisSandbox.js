@@ -32,7 +32,7 @@ function verifyRemote(attempt,remote){
 function qrAction(remote){
  const action=Array.isArray(remote.actions)?remote.actions.find(a=>a?.name==='generate-qr-code'&&a.method==='GET'):null;
  if(!action||typeof action.url!=='string')return null;
- try{const url=new URL(action.url);if(url.origin!==origin||url.username||url.password||url.search||url.hash||!/^\/v2\/qris\/[a-zA-Z0-9_-]+\/qr-code$/.test(url.pathname))return null;return url.href;}catch{return null;}
+ try{const url=new URL(action.url);if(url.origin!==origin||url.username||url.password||url.search||url.hash||!/^\/v2\/qris\/[a-zA-Z0-9_-]+\/qr-code$/.test(url.pathname)||url.pathname!=='/v2/qris/'+remote.transaction_id+'/qr-code')return null;return url.href;}catch{return null;}
 }
 async function charge(attempt,options={}){
  const remote=await call('/v2/charge',{...options,method:'POST',body:{payment_type:'qris',transaction_details:{order_id:validOrder(attempt.gateway_order_id),gross_amount:integer(Number(attempt.amount),1)},qris:{acquirer:'gopay'}}});
