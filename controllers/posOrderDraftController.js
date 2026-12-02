@@ -5,7 +5,8 @@ const money=require('../utils/cashierMoney');
 const {priceLines}=require('../utils/cashierOrder');
 const {pagination}=require('../utils/cashierPagination');
 const {fail}=require('../utils/posSecurity');
-const fields='id,shift_id,cashier_user_id,customer_name,order_type,status,revision,snapshot,cancelled_reason,created_at,updated_at';
+const {METHODS,rupiah}=require('../utils/posFoundation');
+const fields='id,shift_id,cashier_user_id,customer_name,order_type,status,revision,snapshot,cancelled_reason,paid_at,created_at,updated_at';
 function orderBody(body,clean){
  if(!body||typeof body!=='object'||Array.isArray(body))throw fail(422);
  const customer_name=clean(body.customer_name,100);
@@ -22,6 +23,52 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   return current;
  }
  const scope=(req,current)=>({...base(req),shift:current.id,cashier:current.cashier_user_id});
+ const paymentFields='id,order_id,shift_id,cashier_user_id,method,mode,amount,tendered,change_amount,reference,order_revision,created_at';
+ async function paymentRows(req,order,t){
+  return select('SELECT '+paymentFields+' FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order ORDER BY created_at,id',{...base(req),order},t);
+ }
+ function paymentSummary(row,payments){
+  const total=rupiah(Number(row.snapshot.total)),paid=rupiah(payments.reduce((sum,p)=>sum+Number(p.amount),0));
+  if(paid>total||(row.status==='paid'&&paid!==total))throw fail(409);
+  return {order:row,payments,total,paid,remaining:total-paid,mode:'manual_qa'};
+ }
+ async function assertUnpaid(req,order,t){
+  if((await paymentRows(req,order,t)).length)throw fail(409);
+ }
+ const paymentDetail=handle(async(req,res)=>{
+  const order=id(req.params.id);
+  const result=await tx(req,async t=>{
+   const current=await active(req,t),row=await read(req,current,order,t);
+   return paymentSummary(row,await paymentRows(req,order,t));
+  });res.sendSuccess(result,'POS payment summary');
+ });
+ const recordPayment=handle(async(req,res)=>{
+  const order=id(req.params.id),paymentId=id(req.body?.idempotency_id),method=req.body?.method,revision=req.body?.revision;
+  const tendered=rupiah(req.body?.tendered);
+  if(!METHODS.includes(method)||!tendered||!Number.isSafeInteger(revision)||revision<1||req.body?.confirmed!==true||req.body?.mode!=='manual_qa')throw fail(422);
+  const reference=method==='cash'?null:clean(req.body?.reference,120);
+  if(method==='cash'&&req.body?.reference!=null)throw fail(422);
+  const result=await tx(req,async t=>{
+   const current=await active(req,t),row=await read(req,current,order,t),payments=await paymentRows(req,order,t);
+   const old=payments.find(p=>p.id===paymentId);
+   if(old){
+    if(old.method!==method||Number(old.tendered)!==tendered||old.reference!==reference||old.order_revision!==revision)throw fail(409);
+    return {summary:paymentSummary(row,payments),created:false};
+   }
+   if(row.status!=='pending'||row.revision!==revision)throw fail(409);
+   const {remaining}=paymentSummary(row,payments);
+   if(remaining<=0||(method!=='cash'&&tendered>remaining))throw fail(422);
+   const amount=Math.min(tendered,remaining),change=tendered-amount;
+   // Synthetic receipt fixtures must never be mixed with attributed QA payment records.
+   const [fixture]=await select('SELECT id FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift LIMIT 1',scope(req,current),t);
+   if(fixture)throw fail(409);
+   const [entry]=await select('INSERT INTO pos_payments(id,merchant_id,order_id,shift_id,cashier_user_id,method,amount,tendered,change_amount,reference,order_revision) VALUES(:payment,:merchant,:order,:shift,:cashier,:method,:amount,:tendered,:change,:reference,:revision) ON CONFLICT DO NOTHING RETURNING '+paymentFields,{...scope(req,current),payment:paymentId,order,method,amount,tendered,change,reference,revision},t);
+   if(!entry)throw fail(409);
+   const [updated]=await select("UPDATE pos_order_drafts SET status=CASE WHEN :remaining=0 THEN 'paid' ELSE 'pending' END,paid_at=CASE WHEN :remaining=0 THEN now() ELSE NULL END,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order RETURNING "+fields,{...scope(req,current),order,remaining:remaining-amount},t);
+   await audit(req,'payment.manual_qa_recorded',{order_id:order,payment_id:entry.id,method,amount,change_amount:change,cashier_user_id:current.cashier_user_id},t,current.id);
+   return {summary:paymentSummary(updated,[...payments,entry]),created:true};
+  });res.sendSuccess(result.summary,'Manual QA payment recorded',result.created?201:200);
+ });
  async function priced(body,req,t){
   const products=await priceLines(body.products,req.merchantId,t);
   const taxes=await db.tax.findAll({where:{merchant_id:req.merchantId,is_active:true,deletedAt:null},order:[['id','ASC']],transaction:t,lock:t.LOCK.UPDATE});
@@ -83,6 +130,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const result=await tx(req,async t=>{
    const current=await active(req,t),old=await read(req,current,order,t);
    if(old.status!=='pending'||old.revision!==revision)throw fail(409);
+   await assertUnpaid(req,order,t);
    const snapshot=await priced(body,req,t);
    assertQuote(req,current,body,snapshot);
    const [row]=await select('UPDATE pos_order_drafts SET customer_name=:customer,order_type=:type,snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
@@ -96,10 +144,11 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const result=await tx(req,async t=>{
    const current=await active(req,t),old=await read(req,current,order,t);
    if(old.status!=='pending'||old.revision!==revision)throw fail(409);
+   await assertUnpaid(req,order,t);
    const [row]=await select("UPDATE pos_order_drafts SET status='cancelled',cancelled_reason=:reason,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order RETURNING "+fields,{...scope(req,current),order,reason},t);
    await audit(req,'order.draft_cancelled',{order_id:row.id,revision:row.revision,reason,cashier_user_id:current.cashier_user_id},t,current.id);
    return row;
   });res.sendSuccess(result,'POS draft cancelled');
  });
- return {catalog,list,detail,quote,create,update,cancel};
+ return {catalog,list,detail,quote,create,update,cancel,paymentDetail,recordPayment};
 };
