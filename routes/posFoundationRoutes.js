@@ -31,6 +31,9 @@ module.exports=express=>{
   router.get('/orders',pos.orderDrafts.list);
   router.post('/orders/quote',pos.orderDrafts.quote);
   router.post('/orders',pos.orderDrafts.create);
+  router.get('/refund-candidates',pos.refundOps.list);
+  router.get('/orders/:id/refunds',pos.refundOps.detail);
+  router.post('/orders/:id/refunds',pinSession,pinBranch,pos.refundOps.record);
   router.get('/orders/:id',pos.orderDrafts.detail);
   router.put('/orders/:id',pos.orderDrafts.update);
   router.post('/orders/:id/cancel',pos.orderDrafts.cancel);
