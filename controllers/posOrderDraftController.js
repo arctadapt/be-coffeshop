@@ -1,4 +1,5 @@
 'use strict';
+const {enqueuePaidDocuments}=require('../utils/posPrintDocuments');
 const {createHash}=require('node:crypto');
 const db=require('../models');
 const money=require('../utils/cashierMoney');
@@ -74,6 +75,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const [entry]=await select('INSERT INTO pos_payments(id,merchant_id,order_id,shift_id,cashier_user_id,method,amount,tendered,change_amount,reference,order_revision) VALUES(:payment,:merchant,:order,:shift,:cashier,:method,:amount,:tendered,:change,:reference,:revision) ON CONFLICT DO NOTHING RETURNING '+paymentFields,{...scope(req,current),payment:paymentId,order,method,amount,tendered,change,reference,revision},t);
    if(!entry)throw fail(409);
    const [updated]=await select("UPDATE pos_order_drafts SET status=CASE WHEN :remaining = 0 THEN 'paid' ELSE 'pending' END,paid_at=CASE WHEN :remaining = 0 THEN now() ELSE NULL END,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND shift_id=:shift AND id=:order RETURNING "+fields,{...scope(req,current),order,remaining:remaining-amount},t);
+   if(updated.status==='paid')await enqueuePaidDocuments(select,{...scope(req,current),order},t);
    await audit(req,'payment.manual_qa_recorded',{order_id:order,payment_id:entry.id,method,amount,change_amount:change,cashier_user_id:current.cashier_user_id},t,current.id);
    return {summary:await paymentSummary(updated,[...payments,entry],req,t),created:true};
   });res.sendSuccess(result.summary,'Manual QA payment recorded',result.created?201:200);
