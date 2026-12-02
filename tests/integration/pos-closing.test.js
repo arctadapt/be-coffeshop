@@ -333,6 +333,7 @@ test('confirmed closing queues partial order and successor receives only new pay
  const daily=finished.body.data.daily_closing;expect(daily.snapshot).toMatchObject({business_date:f.shift.business_date,source_shift_id:f.shift.id,total:{shift_count:2,net_revenue:100000,opening_cash:400000,received:{...zero,cash:40000,qris:60000},drawer_expected:{...zero,cash:440000,qris:60000},drawer_actual:{...zero,cash:440000,qris:60000},discrepancy_shift_count:0}});
  const report=await auth(f,'get',dayPath,f.managerToken);expect(report.status).toBe(200);expect(report.body.data.id).toBe(daily.id);expect(report.body.data.snapshot).toEqual(daily.snapshot);
  expect((await auth(other,'get',dayPath)).status).toBe(404);
- expect((await useTerminal(f,'post','/shifts/open').send({pin:'001234',opening_cash:200000})).status).toBe(409);
+ // Verify the date lock from an independently authenticated fixture session.
+ expect((await auth(f,'post','/shifts/open',f.managerToken).set('x-pos-terminal-id',f.terminal.id).set('x-pos-terminal-credential',f.terminal.terminal_credential).send({pin:'001234',opening_cash:200000})).status).toBe(409);
  const [closedBranch]=await db.sequelize.query('SELECT operating_status FROM pos_branch_settings WHERE merchant_id=:merchant',{replacements:{merchant:f.merchant.id},type:db.Sequelize.QueryTypes.SELECT});expect(closedBranch.operating_status).toBe('closed');
 });
