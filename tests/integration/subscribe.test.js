@@ -1,6 +1,7 @@
 const request = require('supertest');
 const app = require('../../app');
-const path = require('path');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
+const db = require('../../models');
 const {
   deleteTableRecord,
   seedUserWithRole,
@@ -24,6 +25,7 @@ describe('SUBSCTIPTION API', () => {
 
   afterAll(async () => {
     await deleteTableRecord(['user', 'subscribe']);
+    await db.sequelize.close();
   });
 
   describe('POST /subscription', () => {
@@ -39,7 +41,6 @@ describe('SUBSCTIPTION API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: expect.any(String),
             msg: expect.any(String),
             path: expect.any(String),
             location: expect.any(String),
@@ -55,7 +56,7 @@ describe('SUBSCTIPTION API', () => {
 
       expectStandardResponse(res, {
         status: 401,
-        message: 'Access denied',
+        message: 'Authentication required or session expired',
         data: [],
         errors: [],
       });
@@ -66,7 +67,7 @@ describe('SUBSCTIPTION API', () => {
         .post('/v1/subscription')
         .set('Authorization', `Bearer ${adminToken}`)
         .set('Content-Type', 'multipart/form-data')
-        .attach('image', path.resolve(__dirname, '../files/dummy.txt'));
+        .attach('image', Buffer.from('not an image'), 'invalid.png');
 
       expectStandardResponse(res, {
         status: 422,
@@ -74,8 +75,7 @@ describe('SUBSCTIPTION API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: 'field',
-            msg: 'File type must be jpeg, png, or webp',
+            msg: 'Invalid field',
             path: 'image',
             location: 'body',
           }),
@@ -83,15 +83,15 @@ describe('SUBSCTIPTION API', () => {
       });
     });
 
-    test('should fail if role is not admin', async () => {
+    test('should reject an invalid session', async () => {
       const res = await request(app)
         .post('/v1/subscription')
         .set('Authorization', `Bearer wkwkwk`)
         .send({ name: 'Coba User Biasa' });
 
       expectStandardResponse(res, {
-        status: 403,
-        message: 'Invalid token',
+        status: 401,
+        message: 'Authentication required or session expired',
         data: [],
         errors: [],
       });
@@ -108,7 +108,8 @@ describe('SUBSCTIPTION API', () => {
         .field('code_duration', '1 Bulan')
         .field('summary', 'Paket Premium')
         .field('description', 'Paket Premium')
-        .attach('image', path.resolve(__dirname, '../files/dummy.png'));
+        .field('merchant_limit', 5)
+        .attach('image', png, 'fixture.png');
 
       expectStandardResponse(res, {
         status: 201,
@@ -120,6 +121,7 @@ describe('SUBSCTIPTION API', () => {
           code_duration: expect.any(String),
           summary: expect.any(String),
           description: expect.any(String),
+          merchant_limit: 5,
         }),
         errors: [],
       });
@@ -167,7 +169,7 @@ describe('SUBSCTIPTION API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Subscribe ID must be a valid UUID',
+            msg: 'Invalid field', path: 'id',
           }),
         ]),
       });
@@ -184,7 +186,7 @@ describe('SUBSCTIPTION API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Subscribe not found',
+            msg: 'Invalid field', path: 'id',
           }),
         ]),
       });
@@ -233,7 +235,7 @@ describe('SUBSCTIPTION API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Subscribe ID must be a valid UUID',
+            msg: 'Invalid field', path: 'id',
           }),
         ]),
       });
@@ -251,15 +253,16 @@ describe('SUBSCTIPTION API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Subscribe not found',
+            msg: 'Invalid field', path: 'id',
           }),
         ]),
       });
     });
 
     test('should update subscription', async () => {
+      const active = await seedSubscribe();
       const res = await request(app)
-        .put(`/v1/subscription/${subscribeData.id}`)
+        .put(`/v1/subscription/${active.id}`)
         .set('Authorization', `Bearer ${adminToken}`)
         .field('name', 'Paket Premium')
         .field('price', 100000)
@@ -274,8 +277,8 @@ describe('SUBSCTIPTION API', () => {
         data: expect.objectContaining({
           id: expect.any(String),
           name: expect.any(String),
-          price: expect.any(String),
-          duration_in_days: expect.any(String),
+          price: expect.any(Number),
+          duration_in_days: expect.any(Number),
           code_duration: expect.any(String),
           summary: expect.any(String),
           description: expect.any(String),
@@ -283,6 +286,9 @@ describe('SUBSCTIPTION API', () => {
         }),
         errors: [],
       });
+      await active.reload();
+      expect(active.name).toBe('Paket Premium');
+      expect(active.price).toBe(100000);
     });
   });
 });

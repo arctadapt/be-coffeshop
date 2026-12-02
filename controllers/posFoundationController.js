@@ -99,7 +99,10 @@ const openShift=handle(async(req,res)=>{
     await exec('INSERT INTO pos_branch_settings (merchant_id) VALUES (:merchant) ON CONFLICT DO NOTHING',args,t);
     const [settings]=await select('SELECT timezone,to_char(business_day_cutoff,\'HH24:MI\') AS cutoff,operating_status FROM pos_branch_settings WHERE merchant_id=:merchant FOR UPDATE',args,t);
     if(settings.operating_status==='closing')throw fail(409);
-    const [item]=await select('INSERT INTO pos_shifts (id,merchant_id,terminal_id,cashier_id,cashier_user_id,opened_by,opened_session_id,business_date,opening_cash) VALUES (:id,:merchant,:terminal,:cashier,:user,:actor,:session,:day,:opening) ON CONFLICT DO NOTHING RETURNING '+shiftFields,{...args,id:randomUUID(),cashier:cashier.id,user:cashier.user_id,day:businessDate(new Date(),settings.timezone,settings.cutoff),opening},t);
+    const day=businessDate(new Date(),settings.timezone,settings.cutoff);
+    const [dailyClosed]=await select('SELECT id FROM pos_daily_closings WHERE merchant_id=:merchant AND business_date >= :day LIMIT 1',{...args,day},t);
+    if(dailyClosed)throw fail(409);
+    const [item]=await select('INSERT INTO pos_shifts (id,merchant_id,terminal_id,cashier_id,cashier_user_id,opened_by,opened_session_id,business_date,opening_cash) VALUES (:id,:merchant,:terminal,:cashier,:user,:actor,:session,:day,:opening) ON CONFLICT DO NOTHING RETURNING '+shiftFields,{...args,id:randomUUID(),cashier:cashier.id,user:cashier.user_id,day,opening},t);
     if(!item)throw fail(409);
     await exec("UPDATE pos_branch_settings SET operating_status='open',updated_at=now() WHERE merchant_id=:merchant",args,t);
     await audit(req,'shift.opened',{terminal_id:terminalId,cashier_id:cashier.id,opening_cash:opening},t,item.id);
@@ -127,7 +130,7 @@ const cashMovement=handle(async(req,res)=>{
   });
   res.sendSuccess(result.item,'Cash movement recorded',result.created?201:200);
 });
-// Closing uses ONLY the isolated synthetic ledger until cashier payment attribution is ready.
+// Closing isolates old synthetic fixtures from the shift-attributed manual QA payment ledger.
 const zero=()=>Object.fromEntries(METHODS.map(method=>[method,0]));
 function actualValues(input){return reconcile(zero(),input).actual;}
 async function computeClosing(req,current,t){
@@ -136,13 +139,18 @@ async function computeClosing(req,current,t){
   const [legacy]=await select('SELECT id FROM transactions WHERE merchant_id=:merchant LIMIT 1',args,t);
   if(legacy)throw fail(409);
   const totals=await select('SELECT method,kind,SUM(amount)::text AS total FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method,kind',args,t);
+  const attributed=await select('SELECT method,SUM(amount)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method',args,t);
+  const refunds=await select('SELECT method,SUM(amount)::text AS total FROM pos_refunds WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY method',args,t);
+  if(totals.length&&(attributed.length||refunds.length))throw fail(409);
   const received=zero(),refunded=zero();
+  for(const row of attributed)received[row.method]=rupiah(Number(row.total));
+  for(const row of refunds)refunded[row.method]=rupiah(Number(row.total));
   for(const row of totals)(row.kind==='receipt'?received:refunded)[row.method]=rupiah(Number(row.total));
   const cash=await select('SELECT direction,SUM(amount)::text AS total FROM pos_cash_movements WHERE merchant_id=:merchant AND shift_id=:shift GROUP BY direction',args,t);
   const movement={in:0,out:0};
   for(const row of cash)movement[row.direction]=rupiah(Number(row.total));
   const inputs={openingCash:rupiah(Number(current.opening_cash)),received,refunded,cashIn:movement.in,cashOut:movement.out};
-  return {mode:'simulation',inputs,expected:expectedClosing(inputs)};
+  return {mode:attributed.length?'manual_qa':'simulation',inputs,expected:expectedClosing(inputs)};
 }
 async function snapshot(req,current,t){
   const [row]=await select('SELECT closing_expected FROM pos_shifts WHERE id=:shift AND merchant_id=:merchant FOR UPDATE',{...base(req),shift:current.id},t);
@@ -160,8 +168,14 @@ async function declare(req,current,actual,reason,t,actor=current.cashier_user_id
   await audit(req,'closing.declared',{revision,declarer_id:actor,reason:reason||null},t,current.id);
   return row;
 }
-function comparison(frozen,declaration,reasons){return {mode:'simulation',revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
+function comparison(frozen,declaration,reasons){return {mode:frozen.mode,revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
 async function freeze(req,current,t){
+  const [openPrint]=await select("SELECT id FROM pos_print_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status='started' LIMIT 1",{...base(req),shift:current.id},t);
+  if(openPrint)throw fail(409);
+  const [unresolvedGateway]=await select("SELECT q.id FROM pos_qris_attempts q JOIN pos_order_drafts o ON o.id=q.order_id AND o.merchant_id=q.merchant_id WHERE q.merchant_id=:merchant AND (q.shift_id=:shift OR o.service_shift_id=:shift) AND q.status NOT IN ('settled','released') LIMIT 1",{...base(req),shift:current.id},t);
+  if(unresolvedGateway)throw fail(409);
+  const [pending]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND status='pending' LIMIT 1",{...base(req),shift:current.id},t);
+  if(pending)throw fail(409);
   const frozen=await snapshot(req,current,t);
   if(frozen)return frozen;
   const value=await computeClosing(req,current,t);
@@ -173,6 +187,10 @@ const beginClosing=handle(async(req,res)=>{
   const result=await tx(req,async t=>{
     const current=await shift(req,t,await terminal(req,t));
     if(current.status!=='active')throw fail(409);
+    if(req.body?.daily_close===true){
+      if(req.body?.handover_open_orders===true)throw fail(422);
+      await dailyClosing.initiate(req,current,t);
+    }else if(req.body?.handover_open_orders===true)await handover.queueForClosing(req,current,t);
     const frozen=await freeze(req,current,t);
     const declaration=await declare(req,current,actual,null,t);
     return comparison(frozen,declaration);
@@ -220,7 +238,9 @@ const closeShift=handle(async(req,res)=>{
     if(!cashier||!await verifyPin(req.merchantId,pin,cashier.pin_hash))throw fail(401);
     const frozen=await snapshot(req,current,t),declaration=await latestDeclaration(req,current,t);
     if(!frozen||!declaration||declaration.revision!==req.body.revision)throw fail(409);
-    return finalize(req,current,frozen,declaration,req.body?.reasons,t,'closed');
+    const closed=await finalize(req,current,frozen,declaration,req.body?.reasons,t,'closed');
+    const daily=await dailyClosing.finishFromShift(req,current,t);
+    return daily?{...closed,daily_closing:daily}:closed;
   });
   res.sendSuccess(result,'Shift closed');
 });
@@ -261,4 +281,28 @@ const recoverShift=handle(async(req,res)=>{
   });
   res.sendSuccess(result,'Shift recovery recorded');
 });
-module.exports={listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+// A lost close response is resolved by reading the immutable final snapshot.
+// The original authenticated session and its terminal must still be valid.
+const closedSnapshot=handle(async(req,res)=>{
+  const shiftId=id(req.params.id);
+  const result=await tx(req,async t=>{
+    const terminalId=await terminal(req,t);
+    const [row]=await select("SELECT id,status,closed_at,closing_snapshot FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift AND terminal_id=:terminal AND opened_by=:actor AND opened_session_id=:session AND status IN ('closed','force_closed') AND closing_snapshot IS NOT NULL",{...base(req),shift:shiftId,terminal:terminalId},t);
+    if(!row)throw fail(404);
+    return row;
+  });
+  res.sendSuccess(result,'Final closing snapshot');
+});
+// Recovery candidates expose metadata only, never a frozen expected balance.
+// Self-recovery is excluded even in listing; writes recheck the same boundary.
+const recoveryCandidates=handle(async(req,res)=>{
+  const rows=await select(`SELECT s.id,s.status,s.business_date,s.opened_at,t.label AS terminal_label FROM pos_shifts s JOIN pos_terminals t ON t.id=s.terminal_id AND t.merchant_id=s.merchant_id WHERE s.merchant_id=:merchant AND s.status IN ${activeStatuses} AND s.opened_by<>:actor AND s.cashier_user_id<>:actor ORDER BY s.opened_at DESC,s.id LIMIT 100`,base(req));
+  res.sendSuccess(rows,'Recovery candidates');
+});
+const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
+const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit});
+const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
+const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
+const handover=require('./posHandoverController')({tx,terminal,shift,select,base,handle,id,audit});
+const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,handle,clean,audit});
+module.exports={dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
