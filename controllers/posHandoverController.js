@@ -25,6 +25,26 @@ module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
   }
   return rows.length;
  }
+ const preview=handle(async(req,res)=>{
+  const {page,limit,offset}=pagination(req.query);
+  const data=await tx(req,async t=>{
+   const current=await active(req,t),args={...base(req),shift:current.id,limit,offset};
+   const [counts]=await select(`SELECT count(*)::int AS pending_count, count(*) FILTER(WHERE EXISTS(
+    SELECT 1 FROM pos_qris_attempts q WHERE q.merchant_id=o.merchant_id AND q.order_id=o.id AND q.status NOT IN ('settled','released')
+   ))::int AS blocked_order_count
+   FROM pos_order_drafts o WHERE o.merchant_id=:merchant AND o.service_shift_id=:shift AND o.status='pending'`,args,t);
+   const [gateway]=await select(`SELECT count(*)::int AS unresolved_gateway_count FROM pos_qris_attempts q
+    JOIN pos_order_drafts o ON o.id=q.order_id AND o.merchant_id=q.merchant_id
+    WHERE q.merchant_id=:merchant AND (q.shift_id=:shift OR o.service_shift_id=:shift) AND q.status NOT IN ('settled','released')`,args,t);
+   const [prints]=await select("SELECT count(*)::int AS open_print_count FROM pos_print_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status='started'",args,t);
+   const orders=await select(`SELECT o.id,o.customer_name,o.order_type,o.revision,o.snapshot->>'total' AS total,
+    COALESCE((SELECT SUM(p.amount) FROM pos_payments p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id),0)::text AS paid,
+    EXISTS(SELECT 1 FROM pos_qris_attempts q WHERE q.merchant_id=o.merchant_id AND q.order_id=o.id AND q.status NOT IN ('settled','released')) AS gateway_unresolved
+    FROM pos_order_drafts o WHERE o.merchant_id=:merchant AND o.service_shift_id=:shift AND o.status='pending'
+    ORDER BY o.created_at,o.id LIMIT :limit OFFSET :offset`,args,t);
+   return {shift_id:current.id,page,limit,orders,...counts,...gateway,...prints,requires_handover:counts.pending_count>0,can_queue:gateway.unresolved_gateway_count===0&&prints.open_print_count===0};
+  });res.sendSuccess(data,'Handover preview (order metadata only)');
+ });
  const list=handle(async(req,res)=>{
   const {page,limit,offset}=pagination(req.query);
   const data=await tx(req,async t=>{
@@ -58,5 +78,5 @@ module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
    return {order_id:row.order_id,revision:changed.revision,created:true};
   });res.sendSuccess(result,'Handover accepted',result.created?201:200);
  });
- return {queueForClosing,list,claim};
+ return {queueForClosing,preview,list,claim};
 };
