@@ -99,7 +99,10 @@ const openShift=handle(async(req,res)=>{
     await exec('INSERT INTO pos_branch_settings (merchant_id) VALUES (:merchant) ON CONFLICT DO NOTHING',args,t);
     const [settings]=await select('SELECT timezone,to_char(business_day_cutoff,\'HH24:MI\') AS cutoff,operating_status FROM pos_branch_settings WHERE merchant_id=:merchant FOR UPDATE',args,t);
     if(settings.operating_status==='closing')throw fail(409);
-    const [item]=await select('INSERT INTO pos_shifts (id,merchant_id,terminal_id,cashier_id,cashier_user_id,opened_by,opened_session_id,business_date,opening_cash) VALUES (:id,:merchant,:terminal,:cashier,:user,:actor,:session,:day,:opening) ON CONFLICT DO NOTHING RETURNING '+shiftFields,{...args,id:randomUUID(),cashier:cashier.id,user:cashier.user_id,day:businessDate(new Date(),settings.timezone,settings.cutoff),opening},t);
+    const day=businessDate(new Date(),settings.timezone,settings.cutoff);
+    const [dailyClosed]=await select('SELECT id FROM pos_daily_closings WHERE merchant_id=:merchant AND business_date>=:day LIMIT 1',{...args,day},t);
+    if(dailyClosed)throw fail(409);
+    const [item]=await select('INSERT INTO pos_shifts (id,merchant_id,terminal_id,cashier_id,cashier_user_id,opened_by,opened_session_id,business_date,opening_cash) VALUES (:id,:merchant,:terminal,:cashier,:user,:actor,:session,:day,:opening) ON CONFLICT DO NOTHING RETURNING '+shiftFields,{...args,id:randomUUID(),cashier:cashier.id,user:cashier.user_id,day,opening},t);
     if(!item)throw fail(409);
     await exec("UPDATE pos_branch_settings SET operating_status='open',updated_at=now() WHERE merchant_id=:merchant",args,t);
     await audit(req,'shift.opened',{terminal_id:terminalId,cashier_id:cashier.id,opening_cash:opening},t,item.id);
@@ -296,4 +299,5 @@ const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
 const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const handover=require('./posHandoverController')({tx,terminal,shift,select,base,handle,id,audit});
-module.exports={handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,handle,clean,audit});
+module.exports={dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
