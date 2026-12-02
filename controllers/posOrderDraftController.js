@@ -30,7 +30,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
  function paymentSummary(row,payments){
   const total=rupiah(Number(row.snapshot.total)),paid=rupiah(payments.reduce((sum,p)=>sum+Number(p.amount),0));
   if(paid>total||(row.status==='paid'&&paid!==total))throw fail(409);
-  return {order:row,payments,total,paid,remaining:total-paid,mode:'manual_qa'};
+  return {order:row,payments,total,paid,remaining:row.status==='voided'?0:total-paid,mode:'manual_qa'};
  }
  async function assertUnpaid(req,order,t){
   if((await paymentRows(req,order,t)).length)throw fail(409);
