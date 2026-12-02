@@ -32,7 +32,8 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   if(paid>total||(row.status==='paid'&&paid!==total))throw fail(409);
   const [entry]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_refunds WHERE merchant_id=:merchant AND order_id=:order',{...base(req),order:row.id},t);
   const refunded=rupiah(Number(entry.total));if(refunded>paid)throw fail(409);
-  return {order:row,payments,total,paid,refunded,net_paid:paid-refunded,remaining:row.status==='voided'?0:total-paid,mode:'manual_qa'};
+  const [gateway]=await select("SELECT id,status FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status<>'settled' ORDER BY created_at DESC,id LIMIT 1",{...base(req),order:row.id},t);
+  return {order:{...row,gateway_unresolved:!!gateway},payments,total,paid,refunded,net_paid:paid-refunded,remaining:row.status==='voided'?0:total-paid,mode:'manual_qa',gateway_unresolved:!!gateway,gateway_attempt:gateway||null};
  }
  async function assertNoUnresolvedGateway(req,order,t){
   const [pending]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status<>'settled' LIMIT 1",{...base(req),order},t);
@@ -117,13 +118,13 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return {page,limit,orders};
   });res.sendSuccess(result,'Pending POS orders');
  });
- const detail=handle(async(req,res)=>res.sendSuccess(await tx(req,async t=>{const row=await read(req,await active(req,t),id(req.params.id),t);return {...row,payment_received:(await paymentSummary(row,await paymentRows(req,row.id,t),req,t)).paid};}),'POS order detail'));
+ const detail=handle(async(req,res)=>res.sendSuccess(await tx(req,async t=>{const row=await read(req,await active(req,t),id(req.params.id),t);const summary=await paymentSummary(row,await paymentRows(req,row.id,t),req,t);return {...summary.order,payment_received:summary.paid};}),'POS order detail'));
  const create=handle(async(req,res)=>{
   const order=id(req.body?.idempotency_id),body=orderBody(req.body,clean),hash=digest(body);
   const result=await tx(req,async t=>{
    const current=await active(req,t),args={...scope(req,current),order,hash};
    const [existing]=await select('SELECT '+fields+',initial_request_hash FROM pos_order_drafts WHERE id=:order AND merchant_id=:merchant AND shift_id=:shift FOR UPDATE',args,t);
-   if(existing){if(existing.initial_request_hash!==hash)throw fail(409);delete existing.initial_request_hash;return {row:{...existing,payment_received:(await paymentSummary(existing,await paymentRows(req,existing.id,t),req,t)).paid},created:false};}
+   if(existing){if(existing.initial_request_hash!==hash)throw fail(409);delete existing.initial_request_hash;const summary=await paymentSummary(existing,await paymentRows(req,existing.id,t),req,t);return {row:{...summary.order,payment_received:summary.paid},created:false};}
    const snapshot=await priced(body,req,t);
    assertQuote(req,current,body,snapshot);
    const [row]=await select('INSERT INTO pos_order_drafts(id,merchant_id,shift_id,cashier_user_id,customer_name,order_type,initial_request_hash,snapshot) VALUES(:order,:merchant,:shift,:cashier,:customer,:type,:hash,CAST(:snapshot AS jsonb)) ON CONFLICT DO NOTHING RETURNING '+fields,{...args,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
