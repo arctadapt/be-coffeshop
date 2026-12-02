@@ -162,6 +162,8 @@ async function declare(req,current,actual,reason,t,actor=current.cashier_user_id
 }
 function comparison(frozen,declaration,reasons){return {mode:'simulation',revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
 async function freeze(req,current,t){
+  const [pending]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND shift_id=:shift AND status='pending' LIMIT 1",{...base(req),shift:current.id},t);
+  if(pending)throw fail(409);
   const frozen=await snapshot(req,current,t);
   if(frozen)return frozen;
   const value=await computeClosing(req,current,t);
@@ -279,4 +281,5 @@ const recoveryCandidates=handle(async(req,res)=>{
   const rows=await select(`SELECT s.id,s.status,s.business_date,s.opened_at,t.label AS terminal_label FROM pos_shifts s JOIN pos_terminals t ON t.id=s.terminal_id AND t.merchant_id=s.merchant_id WHERE s.merchant_id=:merchant AND s.status IN ${activeStatuses} AND s.opened_by<>:actor AND s.cashier_user_id<>:actor ORDER BY s.opened_at DESC,s.id LIMIT 100`,base(req));
   res.sendSuccess(rows,'Recovery candidates');
 });
-module.exports={closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
+module.exports={orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
