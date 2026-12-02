@@ -291,4 +291,5 @@ const recoveryCandidates=handle(async(req,res)=>{
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit});
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
-module.exports={qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
+module.exports={printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
