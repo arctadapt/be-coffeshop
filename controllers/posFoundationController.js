@@ -167,6 +167,8 @@ async function declare(req,current,actual,reason,t,actor=current.cashier_user_id
 }
 function comparison(frozen,declaration,reasons){return {mode:frozen.mode,revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
 async function freeze(req,current,t){
+  const [openPrint]=await select("SELECT id FROM pos_print_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status='started' LIMIT 1",{...base(req),shift:current.id},t);
+  if(openPrint)throw fail(409);
   const [unresolvedGateway]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status NOT IN ('settled','released') LIMIT 1",{...base(req),shift:current.id},t);
   if(unresolvedGateway)throw fail(409);
   const [pending]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND shift_id=:shift AND status='pending' LIMIT 1",{...base(req),shift:current.id},t);
@@ -291,4 +293,5 @@ const recoveryCandidates=handle(async(req,res)=>{
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit});
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
-module.exports={qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
+module.exports={printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};

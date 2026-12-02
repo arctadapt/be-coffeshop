@@ -1,4 +1,5 @@
 'use strict';
+const {enqueuePaidDocuments}=require('../utils/posPrintDocuments');
 const {randomUUID}=require('node:crypto');
 const {sequelize}=require('../models');
 const gateway=require('../utils/posQrisSandbox');
@@ -59,6 +60,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
    if(!entry)return update(row,t,'review',remote.transaction_id,null);
    await exec("UPDATE pos_order_drafts SET status='paid',paid_at=now(),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order",args,t);
    const [settled]=await select("UPDATE pos_qris_attempts SET status='settled',gateway_transaction_id=:transactionId,payment_id=:payment,qr_url=NULL,updated_at=now() WHERE id=:id RETURNING "+fields,{id:row.id,transactionId:remote.transaction_id,payment:entry.id},t);
+   await enqueuePaidDocuments(select,args,t);
    await exec("INSERT INTO pos_audit_events(id,merchant_id,actor_id,shift_id,event_type,details) VALUES(:id,:merchant,:actor,:shift,'payment.gateway_sandbox_settled',CAST(:details AS jsonb))",{...args,id:randomUUID(),actor:row.actor_id,details:JSON.stringify({order_id:row.order_id,payment_id:entry.id,attempt_id:row.id,source:'verified_gateway_status',amount:Number(row.amount)})},t);
    return settled;
   });
