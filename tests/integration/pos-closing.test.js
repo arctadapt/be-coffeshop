@@ -180,7 +180,7 @@ test('manual QA split payment locks the order, records net receipts and reconcil
  expect((await pay({...first,reference:''})).status).toBe(422);
  const partial=await pay(first);expect(partial.status).toBe(201);
  expect(partial.body.data).toMatchObject({paid:20000,remaining:80000,order:{status:'pending',revision:2}});
- expect((await useTerminal(f,'get','/orders')).body.data.orders[0].payment_received).toBe('20000');
+ expect((await useTerminal(f,'get','/orders')).body.data.orders[0].payment_received).toBe(20000);
  const replay=await pay(first);expect(replay.status).toBe(200);expect(replay.body.data).toEqual(partial.body.data);
  expect((await pay({...first,tendered:21000})).status).toBe(409);
  expect((await pay({...first,idempotency_id:randomUUID(),revision:2})).status).toBe(409);

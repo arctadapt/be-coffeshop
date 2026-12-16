@@ -133,7 +133,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const result=await tx(req,async t=>{
    const current=await active(req,t);const {page,limit,offset}=pagination(req.query);
    const orders=await select('SELECT '+fields+",COALESCE((SELECT SUM(p.amount) FROM pos_payments p WHERE p.merchant_id=pos_order_drafts.merchant_id AND p.order_id=pos_order_drafts.id),0)::text AS payment_received FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND status='pending' ORDER BY created_at DESC,id LIMIT :limit OFFSET :offset",{...scope(req,current),limit,offset},t);
-   return {page,limit,orders};
+   return {page,limit,orders:orders.map(o=>({...o,payment_received:Number(o.payment_received)}))};
   });res.sendSuccess(result,'Pending POS orders');
  });
  const detail=handle(async(req,res)=>res.sendSuccess(await tx(req,async t=>{const row=await read(req,await active(req,t),id(req.params.id),t);const summary=await paymentSummary(row,await paymentRows(req,row.id,t),req,t);return {...summary.order,payment_received:summary.paid};}),'POS order detail'));
