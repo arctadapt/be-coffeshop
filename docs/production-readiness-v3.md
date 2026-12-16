@@ -38,3 +38,6 @@ Freeze channel expectations with the method ledger; include historical/inactive 
 
 ## Phase 04B revision — cashier cash-only closing
 Default cashier flow submits only actual_cash. Server freezes recorded noncash totals and channel ledger; these are recorded receipts, not independently verified settlement or a physical EDC count. The declaration records actual_source=cash_count_ledger_noncash, and noncash_settlement_verified=false. Compatibility method totals are ledger-derived in this mode, not cashier declarations. Pending gateway attempts still block closing; detailed manual channel declarations remain supported for legacy and manager review. Declaration source cannot be changed on revision. No live payments or database changes.
+
+## Cashier pre-closing review
+Provide a read-only current-shift payment ledger for matching receipts, including split/partial payments, refunds recorded in the current shift, bill identity, references and bank/terminal totals. Do not sum bill values across shifts. The review is optional, does not expose the frozen expected drawer balance, and does not mark settlement as verified. The cashier submits only the physical cash count for closing. Synthetic or legacy entries are explicitly excluded from the bill ledger and flagged; pending gateway attempts continue to block closing.

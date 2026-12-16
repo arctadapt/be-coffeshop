@@ -20,6 +20,7 @@ module.exports=express=>{
   router.post('/shifts/open',pinSession,pinBranch,pos.openShift);
   router.get('/shifts/current',pos.currentShift);
   router.post('/cash-movements',pos.cashMovement);
+  router.get('/shifts/payment-review',pos.shiftPaymentReview);
   router.get('/shifts/closing/channels',pos.closingChannels);
   router.get('/shifts/:shiftId/closing-channels',pos.closingChannels);
   router.post('/shifts/closing',pos.beginClosing);

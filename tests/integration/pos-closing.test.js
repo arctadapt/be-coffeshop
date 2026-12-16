@@ -495,6 +495,12 @@ test('cash-only closing derives noncash ledger on server and labels settlement u
  const q=await useTerminal(f,'post','/orders/quote').send(body);
  expect((await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash})).status).toBe(201);
  expect((await useTerminal(f,'post','/orders/'+body.idempotency_id+'/payments').send({idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'qris',tendered:50000,reference:'cash-only-'+randomUUID(),channel_id:channel.body.data.id})).status).toBe(201);
+ const review=await useTerminal(f,'get','/shifts/payment-review');
+ expect(review.status).toBe(200);
+ expect(review.body.data).toMatchObject({summary:{bill_count:1,entry_count:1,net:'50000'},entries:[{kind:'payment',method:'qris',amount:'50000',bill_status:'paid',channel_snapshot:{provider:'Bank A'}}],unresolved_gateway_count:0,noncash_settlement_verified:false});
+ expect(review.body.data.channels).toMatchObject([{method:'qris',received:'50000',refunded:'0',net:'50000'}]);
+ expect(review.body.data).not.toHaveProperty('expected');expect(review.body.data).not.toHaveProperty('opening_cash');
+ const other=await openedFixture();expect((await useTerminal(other,'get','/shifts/payment-review')).body.data.entries).toEqual([]);
  const cash=Number(f.shift.opening_cash);
  const closing=await useTerminal(f,'post','/shifts/closing').send({actual_cash:cash-1000});
  expect(closing.status).toBe(201);expect(closing.body.data).toMatchObject({actual_source:'cash_count_ledger_noncash',noncash_settlement_verified:false,expected:{qris:50000},actual:{qris:50000},differences:{cash:-1000},canFinalize:false,channels:[]});
