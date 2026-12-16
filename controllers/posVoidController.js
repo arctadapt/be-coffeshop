@@ -26,11 +26,12 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
   const [paid]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order',args,t);
   const [refund]=await select('SELECT id FROM pos_refunds WHERE merchant_id=:merchant AND order_id=:order LIMIT 1',args,t);
   const [gateway]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status NOT IN ('settled','released') LIMIT 1",args,t);
-  const tickets=await select("SELECT id,origin_order_id,order_revision,snapshot,status,revision,notice FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND order_id=:order AND status<>'cancelled' ORDER BY order_revision,id FOR UPDATE",args,t);
+  const tickets=await select("SELECT id,origin_order_id,order_revision,snapshot,status,revision,notice,correction_pending FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND order_id=:order AND status<>'cancelled' ORDER BY order_revision,id FOR UPDATE",args,t);
   const allLines=tickets.flatMap(ticket=>ticket.snapshot.products.map((product,index)=>({ticket,index,product})));
   const mapped=!tickets.length||(!row.snapshot.merge_history?.length&&tickets.every(x=>x.origin_order_id===row.id)&&isDeepStrictEqual(allLines.map(x=>x.product),row.snapshot.products.map(projection)));
+  const [unack]=await select('SELECT id FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND order_id=:order AND correction_pending=true LIMIT 1',args,t);
   const history=await select('SELECT id,kind,order_revision,reason,result,created_at FROM pos_order_voids WHERE merchant_id=:merchant AND order_id=:order ORDER BY created_at,id',args,t);
-  return {args,paid:rupiah(Number(paid.total)),blocked:!!refund||!!gateway||!!row.snapshot.merge_history?.length||!mapped,tickets,allLines,history};
+  return {args,paid:rupiah(Number(paid.total)),blocked:!!unack||!!refund||!!gateway||!!row.snapshot.merge_history?.length||!mapped,tickets,allLines,history};
  }
  const list=handle(async(req,res)=>{
   const {page,limit,offset}=pagination(req.query);
@@ -44,13 +45,20 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
   const result=await tx(req,async t=>{
    const row=await read(req,id(req.params.id),t),c=await context(req,row,t);
    const [noncash]=await select("SELECT id FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order AND (method<>'cash' OR mode<>'manual_qa' OR shift_id<>:shift) LIMIT 1",c.args,t);
-   return {cash_refund_eligible:!noncash&&!c.blocked,taxes:row.snapshot.taxes.map(tax=>({name:tax.name,percentage:tax.percentage})),order:{id:row.id,revision:row.revision,status:row.status,customer_name:row.customer_name,total:Number(row.snapshot.total),table:row.snapshot.table||null,products:row.snapshot.products.map((p,i)=>({...p,line_index:i,kitchen_status:c.tickets.length?c.allLines[i]?.ticket.status||'unknown':null}))},paid:c.paid,blocked:c.blocked,history:c.history};
+   const payments=await select('SELECT id,method,mode,amount::text AS amount,reference,channel_snapshot FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order AND shift_id=:shift ORDER BY created_at,id',c.args,t);
+   return {refund_payments:payments.map(p=>({...p,amount:Number(p.amount)})),cash_refund_eligible:!noncash&&!c.blocked,taxes:row.snapshot.taxes.map(tax=>({name:tax.name,percentage:tax.percentage})),order:{id:row.id,revision:row.revision,status:row.status,customer_name:row.customer_name,total:Number(row.snapshot.total),table:row.snapshot.table||null,products:row.snapshot.products.map((p,i)=>({...p,line_index:i,kitchen_status:c.tickets.length?c.allLines[i]?.ticket.status||'unknown':null}))},paid:c.paid,blocked:c.blocked,history:c.history};
   });res.sendSuccess(result,'Void detail');
  });
  const record=handle(async(req,res)=>{
   const order=id(req.params.id),operation=id(req.body?.idempotency_id),kind=req.body?.kind,revision=req.body?.revision,line=req.body?.line_index,qty=req.body?.quantity,refundCash=req.body?.refund_cash,pin=req.body?.manager_pin,reason=clean(req.body?.reason,500);
   if(!['line','cancel'].includes(kind)||!Number.isSafeInteger(revision)||revision<1||!pinFormat(pin)||req.body?.confirmed!==true||(kind==='line'&&(!Number.isSafeInteger(line)||line<0))||(kind==='cancel'&&(line!==undefined||qty!==undefined))||(qty!==undefined&&(!Number.isSafeInteger(qty)||qty<1))||(refundCash!==undefined&&(!Number.isSafeInteger(refundCash)||refundCash<0)))throw fail(422);
-  const requestHash=hash({kind,revision,line,quantity:qty,refund_cash:refundCash,reason});
+  const acknowledge=req.body?.kitchen_correction;
+  if(acknowledge!==undefined&&typeof acknowledge!=='boolean')throw fail(422);
+  const raw=req.body?.refund_entries;
+  if(raw!==undefined&&(!Array.isArray(raw)||!raw.length||raw.length>100||refundCash!==undefined))throw fail(422);
+  const entries=raw?.map(e=>({payment_id:id(e?.payment_id),amount:rupiah(e?.amount),reference:e?.reference==null?null:clean(e.reference,120)})).sort((a,b)=>a.payment_id.localeCompare(b.payment_id));
+  if(entries&&(entries.some(e=>!e.amount)||new Set(entries.map(e=>e.payment_id)).size!==entries.length))throw fail(422);
+  const requestHash=hash({kind,revision,line,quantity:qty,refund_cash:refundCash,refund_entries:entries,kitchen_correction:acknowledge,reason});
   const result=await tx(req,async t=>{
    const row=await read(req,order,t);
    const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
@@ -70,33 +78,37 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
    const totals=orderTotals(nextProducts,row.snapshot.taxes);
    const excess=Math.max(0,c.paid-totals.total);
    if((kind==='cancel'&&c.paid!==0)||(kind==='line'&&!totals.total))throw fail(409);
-   if((refundCash??0)!==excess)throw fail(422);
+   if((entries?entries.reduce((n,e)=>n+e.amount,0):refundCash??0)!==excess)throw fail(422);
    if(excess){
-    const payments=await select("SELECT id,method,mode,amount FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order AND shift_id=:shift ORDER BY created_at,id FOR UPDATE",args,t);
-    if(payments.some(p=>p.method!=='cash'||p.mode!=='manual_qa')||payments.reduce((n,p)=>n+Number(p.amount),0)!==c.paid)throw fail(409);
+    const payments=await select("SELECT id,method,mode,amount,reference FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order AND shift_id=:shift ORDER BY created_at,id FOR UPDATE",args,t);
+    if(payments.reduce((n,p)=>n+Number(p.amount),0)!==c.paid)throw fail(409);
+    if(!entries&&payments.some(p=>p.method!=='cash'||p.mode!=='manual_qa'))throw fail(409);
+    if(entries)for(const e of entries){const p=payments.find(p=>p.id===e.payment_id);if(!p||p.mode!=='manual_qa'||e.amount>Number(p.amount)||(p.method==='cash'?e.reference!==null:!e.reference||e.reference===p.reference))throw fail(422);}
     const [operationRow]=await select("INSERT INTO pos_refund_operations(id,merchant_id,order_id,shift_id,manager_user_id,kind,reason,request_hash,order_revision) VALUES(:operation,:merchant,:order,:shift,:actor,'refund',:reason,:hash,:revision) ON CONFLICT DO NOTHING RETURNING id",{...args,hash:requestHash},t);if(!operationRow)throw fail(409);
     let remaining=excess;
-    for(const payment of payments){if(!remaining)break;const amount=Math.min(remaining,Number(payment.amount));const [saved]=await select("INSERT INTO pos_refunds(id,merchant_id,order_id,shift_id,operation_id,payment_id,method,amount,reference) VALUES(:id,:merchant,:order,:shift,:operation,:payment,'cash',:amount,NULL) RETURNING id",{...args,id:randomUUID(),payment:payment.id,amount},t);if(!saved)throw fail(409);remaining-=amount;}
-    if(remaining)throw fail(409);
+    const allocations=entries||payments.flatMap(p=>{const amount=Math.min(remaining,Number(p.amount));remaining-=amount;return amount?[{payment_id:p.id,amount,reference:null}]:[];});
+    for(const entry of allocations){const payment=payments.find(p=>p.id===entry.payment_id);const [saved]=await select("INSERT INTO pos_refunds(id,merchant_id,order_id,shift_id,operation_id,payment_id,method,amount,reference) VALUES(:id,:merchant,:order,:shift,:operation,:payment,:method,:amount,:reference) ON CONFLICT DO NOTHING RETURNING id",{...args,id:randomUUID(),payment:payment.id,method:payment.method,amount:entry.amount,reference:entry.reference},t);if(!saved)throw fail(409);}
    }
    const selected=kind==='cancel'?c.tickets:c.tickets.length?[c.allLines[line].ticket]:[];
-   if(selected.some(ticket=>ticket.status!=='new'))throw fail(409);
+   if(selected.some(ticket=>!['new','preparing','ready'].includes(ticket.status)||ticket.correction_pending))throw fail(409);
+   if(selected.some(ticket=>ticket.status!=='new')&&acknowledge!==true)throw fail(409);
    const kitchenChanges=[];
    for(const ticket of selected){
     const next=kind==='cancel'?[]:ticket.snapshot.products.flatMap((p,i)=>i!==c.allLines[line].index?[p]:split.remaining?[projection(split.remaining)]:[]);
-    const status=next.length?'new':'cancelled';
+    const status=next.length?ticket.status:'cancelled';
+    const needsAck=ticket.status!=='new';
     // Preserve original cancelled ticket content; partial reductions are recorded in the immutable void operation.
     const snapshot=next.length?{...ticket.snapshot,products:next}:ticket.snapshot;
-    const [updated]=await select("UPDATE pos_kitchen_tickets SET snapshot=CAST(:snapshot AS jsonb),status=:status,notice=:notice,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:ticket AND revision=:ticketRevision RETURNING id,revision,status",{...args,ticket:ticket.id,ticketRevision:ticket.revision,snapshot:JSON.stringify(snapshot),status,notice:'Void manager: '+removed.map(p=>p.qty+' × '+p.name).join(', ').slice(0,240)},t);
+    const [updated]=await select("UPDATE pos_kitchen_tickets SET snapshot=CAST(:snapshot AS jsonb),status=:status,notice=:notice,correction_pending=:needsAck,correction_note=:correctionNote,correction_ack_at=NULL,correction_ack_by=NULL,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:ticket AND revision=:ticketRevision RETURNING id,revision,status",{...args,ticket:ticket.id,ticketRevision:ticket.revision,snapshot:JSON.stringify(snapshot),status,needsAck,correctionNote:needsAck?'Koreksi manager: '+removed.map(p=>p.qty+' × '+p.name).join(', ').slice(0,240):null,notice:'Void manager: '+removed.map(p=>p.qty+' × '+p.name).join(', ').slice(0,240)},t);
     if(!updated)throw fail(409);
-    kitchenChanges.push({ticket_id:ticket.id,before:ticket.snapshot,after:snapshot,status,revision:updated.revision});
+    kitchenChanges.push({ticket_id:ticket.id,before:ticket.snapshot,after:snapshot,status,revision:updated.revision,requires_ack:needsAck});
    }
    const newStatus=kind==='cancel'?'cancelled':totals.total===c.paid-excess?'paid':'pending';
    const snapshot=kind==='cancel'?row.snapshot:{...row.snapshot,...totals,products:nextProducts,...(excess?{item_void_refund_total:excess}:{})};
    const [updated]=await select("UPDATE pos_order_drafts SET status=:status,snapshot=CAST(:snapshot AS jsonb),cancelled_reason=:cancelReason,paid_at=CASE WHEN :status = 'paid' THEN now() ELSE NULL END,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order AND revision=:revision RETURNING id,status,revision",{...args,status:newStatus,snapshot:JSON.stringify(snapshot),cancelReason:kind==='cancel'?reason:null},t);
    if(!updated)throw fail(409);
    if(newStatus==='paid')await enqueuePaidDocuments(select,args,t);
-   const result={operation_id:operation,order_id:row.id,status:newStatus,revision:updated.revision,previous_total:Number(row.snapshot.total),total:totals.total,paid:c.paid,refund_amount:excess,net_paid:c.paid-excess,remaining:totals.total-c.paid+excess,removed,kitchen_changes:kitchenChanges.map(({ticket_id,status,revision})=>({ticket_id,status,revision}))};
+   const result={operation_id:operation,order_id:row.id,status:newStatus,revision:updated.revision,previous_total:Number(row.snapshot.total),total:totals.total,paid:c.paid,refund_amount:excess,net_paid:c.paid-excess,remaining:totals.total-c.paid+excess,removed,kitchen_changes:kitchenChanges.map(({ticket_id,status,revision,requires_ack})=>({ticket_id,status,revision,requires_ack}))};
    const [saved]=await select("INSERT INTO pos_order_voids(id,merchant_id,order_id,shift_id,manager_user_id,kind,order_revision,reason,request_hash,before_snapshot,after_snapshot,kitchen_changes,result) VALUES(:operation,:merchant,:order,:shift,:actor,:kind,:revision,:reason,:hash,CAST(:before AS jsonb),CAST(:after AS jsonb),CAST(:changes AS jsonb),CAST(:result AS jsonb)) ON CONFLICT DO NOTHING RETURNING id",{...args,hash:requestHash,before:JSON.stringify(row.snapshot),after:JSON.stringify(snapshot),changes:JSON.stringify(kitchenChanges),result:JSON.stringify(result)},t);
    if(!saved)throw fail(409);
    await audit(req,'order.manager_'+(kind==='cancel'?'cancelled':'line_voided'),{operation_id:operation,order_id:order,revision:updated.revision,reason,removed,previous_total:result.previous_total,total:result.total,refund_amount:excess,kitchen_changes:result.kitchen_changes},t,row.shift_id);

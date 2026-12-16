@@ -66,6 +66,7 @@ module.exports=express=>{
   router.post('/orders/:id/kitchen/confirm',pos.kitchen.confirm);
   router.get('/kitchen/tickets',pos.kitchen.list);
   router.post('/kitchen/tickets/:id/status',pos.kitchen.advance);
+  router.post('/kitchen/tickets/:id/acknowledge-correction',pos.kitchen.acknowledge);
   router.get('/print-jobs',pos.printing.list);
   router.get('/print-jobs/:id',pos.printing.detail);
   router.post('/print-jobs/:id/attempts',pos.printing.claim);
