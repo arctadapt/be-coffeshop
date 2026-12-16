@@ -717,6 +717,8 @@ test('separated cashier policy restricts operations to own authenticated staff a
  const schedule=await db.master_shift.create({merchant_id:f.merchant.id,shift_name:'QA cashier',start_time:'00:00:00',end_time:'23:59:59',day:require('../../utils/date').getCurrentDay(),unique_id:randomUUID()});
  await db.shift_schedule.create({user_id:f.cashier.id,shift_id:schedule.id,unique_join:randomUUID()});
  const token=await f.tokenFor(f.cashier),staff=(method,path)=>auth(f,method,path,token);
+ const otherCashier=await f.member('Store Staff','second-cashier');
+ expect((await auth(f,'put','/cashiers/'+otherCashier.id+'/pin').send({pin:'006789'})).status).toBe(200);
  expect((await staff('get','/cashier/access')).status).toBe(403);
  expect((await auth(f,'put','/cashiers/'+f.cashier.id+'/pin').send({pin:'001234'})).status).toBe(200);
  f.terminal=(await auth(f,'post','/terminals').send({label:'Dedicated QA cashier'})).body.data;
@@ -727,7 +729,11 @@ test('separated cashier policy restricts operations to own authenticated staff a
  const terminal=(method,path)=>staff(method,path).set('x-pos-terminal-id',f.terminal.id).set('x-pos-terminal-credential',f.terminal.terminal_credential);
  expect((await staff('get','/cashier/access')).body.data.role).toBe('cashier');
  expect((await terminal('get','/cashier/terminal')).body.data.id).toBe(f.terminal.id);
+ expect((await terminal('post','/shifts/open').send({pin:'006789',opening_cash:200000})).status).toBe(401);
  const opened=await terminal('post','/shifts/open').send({pin:'001234',opening_cash:200000});expect(opened.status).toBe(201);const shiftId=opened.body.data.id;
+ const freshToken=await f.tokenFor(f.cashier);
+ expect((await auth(f,'get','/shifts/current',freshToken).set('x-pos-terminal-id',f.terminal.id).set('x-pos-terminal-credential',f.terminal.terminal_credential)).status).toBe(404);
+ expect((await useTerminal(f,'get','/catalog')).status).toBe(403);
  expect(opened.body.data.cashier_user_id).toBe(f.cashier.id);
  for(const path of ['/refund-candidates','/void-candidates','/shifts/recovery-candidates','/kitchen/staff','/terminals','/access-policy','/kitchen/tickets'])expect((await staff('get',path)).status).toBe(403);
  expect((await auth(f,'put','/access-policy',f.managerToken).send({...policy,staff_cashier_required:false})).status).toBe(409);
