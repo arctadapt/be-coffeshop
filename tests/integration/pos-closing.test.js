@@ -485,3 +485,19 @@ test('channel blind closing requires complete declaration and catches offsetting
  const revised=await useTerminal(f,'post','/shifts/closing/revise').send({actual,actual_channels:counts,reason:'Recount'});
  expect(revised.status).toBe(200);expect(revised.body.data.revision).toBe(2);expect(revised.body.data.channels.every(x=>x.difference===0)).toBe(true);
 });
+
+test('cash-only closing derives noncash ledger on server and labels settlement unverified',async()=>{
+ const f=await openedFixture();
+ const channel=await auth(f,'post','/payment-channels').send({method:'qris',provider:'Bank A',terminal_label:'EDC 01'});expect(channel.status).toBe(201);
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Cash only fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Drink',price:50000});
+ const body={idempotency_id:randomUUID(),customer_name:'Fixture',order_type:'takeaway',products:[{id:product.id,qty:1,addons:[]}]};
+ const q=await useTerminal(f,'post','/orders/quote').send(body);
+ expect((await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash})).status).toBe(201);
+ expect((await useTerminal(f,'post','/orders/'+body.idempotency_id+'/payments').send({idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'qris',tendered:50000,reference:'cash-only-'+randomUUID(),channel_id:channel.body.data.id})).status).toBe(201);
+ const cash=Number(f.shift.opening_cash);
+ const closing=await useTerminal(f,'post','/shifts/closing').send({actual_cash:cash-1000});
+ expect(closing.status).toBe(201);expect(closing.body.data).toMatchObject({actual_source:'cash_count_ledger_noncash',noncash_settlement_verified:false,expected:{qris:50000},actual:{qris:50000},differences:{cash:-1000},canFinalize:false,channels:[]});
+ expect(closing.body.data.channel_ledger.find(c=>c.key===channel.body.data.id).expected).toBe(50000);
+ expect((await useTerminal(f,'post','/shifts/closing/revise').send({actual_cash:cash,reason:'Count again'})).body.data).toMatchObject({revision:2,canFinalize:true,actual_source:'cash_count_ledger_noncash'});
+});

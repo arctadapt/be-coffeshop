@@ -159,20 +159,27 @@ async function snapshot(req,current,t){
   return row.closing_expected;
 }
 async function latestDeclaration(req,current,t){
-  const [row]=await select('SELECT revision,actual,actual_channels,declared_at FROM pos_closing_declarations WHERE merchant_id=:merchant AND shift_id=:shift ORDER BY revision DESC LIMIT 1',{...base(req),shift:current.id},t);
+  const [row]=await select('SELECT revision,actual,actual_channels,actual_source,declared_at FROM pos_closing_declarations WHERE merchant_id=:merchant AND shift_id=:shift ORDER BY revision DESC LIMIT 1',{...base(req),shift:current.id},t);
   return row;
 }
 async function declare(req,current,actual,reason,t,actor=current.cashier_user_id){
   const frozen=await snapshot(req,current,t);
-  const actualChannels=validateChannelActual(frozen?.channels,req.body?.actual_channels,actual);
   const prior=await latestDeclaration(req,current,t);
+  const cashOnly=req.body?.actual_cash!==undefined;
+  const source=cashOnly?'cash_count_ledger_noncash':'manual_all';
+  if(prior&&(prior.actual_source||'manual_all')!==source)throw fail(409);
+  if(cashOnly){
+   if(req.body.actual!==undefined||req.body.actual_channels!==undefined||!frozen)throw fail(422);
+   actual=actualValues({...frozen.expected,cash:rupiah(req.body.actual_cash)});
+  }
+  const actualChannels=cashOnly?null:validateChannelActual(frozen?.channels,req.body?.actual_channels,actual);
   const revision=(prior?.revision||0)+1;
   if(prior&&!reason)throw fail(422);
-  const [row]=await select('INSERT INTO pos_closing_declarations (id,merchant_id,shift_id,actor_id,revision,actual,actual_channels,reason) VALUES (:id,:merchant,:shift,:declarer,:revision,CAST(:actual AS jsonb),CAST(:actualChannels AS jsonb),:reason) RETURNING revision,actual,actual_channels,declared_at',{...base(req),id:randomUUID(),shift:current.id,declarer:actor,revision,actual:JSON.stringify(actual),actualChannels:actualChannels?JSON.stringify(actualChannels):null,reason:reason||null},t);
-  await audit(req,'closing.declared',{revision,declarer_id:actor,reason:reason||null},t,current.id);
+  const [row]=await select('INSERT INTO pos_closing_declarations (id,merchant_id,shift_id,actor_id,revision,actual,actual_channels,actual_source,reason) VALUES (:id,:merchant,:shift,:declarer,:revision,CAST(:actual AS jsonb),CAST(:actualChannels AS jsonb),:source,:reason) RETURNING revision,actual,actual_channels,actual_source,declared_at',{...base(req),id:randomUUID(),shift:current.id,declarer:actor,revision,actual:JSON.stringify(actual),actualChannels:actualChannels?JSON.stringify(actualChannels):null,source,reason:reason||null},t);
+  await audit(req,'closing.declared',{revision,declarer_id:actor,actual_source:source,reason:reason||null},t,current.id);
   return row;
 }
-function comparison(frozen,declaration,reasons,channelReasons){const channels=compareChannels(frozen.channels,declaration.actual_channels,channelReasons);const result=reconcile(frozen.expected,declaration.actual,reasons);return {mode:frozen.mode,revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...result,channels,canFinalize:result.canFinalize&&!channels.some(c=>c.missing_reason)};}
+function comparison(frozen,declaration,reasons,channelReasons){const cashOnly=declaration.actual_source==='cash_count_ledger_noncash';const channels=cashOnly?[]:compareChannels(frozen.channels,declaration.actual_channels,channelReasons);const result=reconcile(frozen.expected,declaration.actual,reasons);return {mode:frozen.mode,actual_source:declaration.actual_source||'manual_all',revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...result,channels,channel_ledger:cashOnly?(frozen.channels||[]):[],noncash_settlement_verified:false,canFinalize:result.canFinalize&&!channels.some(c=>c.missing_reason)};}
 async function freeze(req,current,t){
   const [openPrint]=await select("SELECT id FROM pos_print_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status='started' LIMIT 1",{...base(req),shift:current.id},t);
   if(openPrint)throw fail(409);
@@ -196,7 +203,7 @@ const closingChannels=handle(async(req,res)=>{
  });res.sendSuccess(result,'Blind closing channel fields');
 });
 const beginClosing=handle(async(req,res)=>{
-  const actual=actualValues(req.body?.actual);
+  const actual=req.body?.actual_cash!==undefined?null:actualValues(req.body?.actual);
   const result=await tx(req,async t=>{
     const current=await shift(req,t,await terminal(req,t));
     if(current.status!=='active')throw fail(409);
@@ -212,7 +219,7 @@ const beginClosing=handle(async(req,res)=>{
   res.sendSuccess(result,'Closing declaration recorded',201);
 });
 const reviseClosing=handle(async(req,res)=>{
-  const actual=actualValues(req.body?.actual),reason=clean(req.body?.reason,500);
+  const actual=req.body?.actual_cash!==undefined?null:actualValues(req.body?.actual),reason=clean(req.body?.reason,500);
   const result=await tx(req,async t=>{
     const current=await shift(req,t,await terminal(req,t));
     if(current.status!=='closing')throw fail(409);
@@ -274,7 +281,8 @@ const setManagerPin=handle(async(req,res)=>{
 const recoverShift=handle(async(req,res)=>{
   const shiftId=id(req.params.id),reason=clean(req.body?.reason,500),pin=req.body?.manager_pin;
   if(!pinFormat(pin))throw fail(422);
-  const actual=req.body?.actual===undefined?null:actualValues(req.body.actual);
+  const cashOnly=req.body?.actual_cash!==undefined;
+  const actual=cashOnly?null:req.body?.actual===undefined?null:actualValues(req.body.actual);
   const result=await tx(req,async t=>{
     const args={...base(req),shift:shiftId};
     const [current]=await select(`SELECT ${shiftFields},opened_by FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift AND status IN ${activeStatuses} FOR UPDATE`,args,t);
@@ -282,7 +290,7 @@ const recoverShift=handle(async(req,res)=>{
     if(current.opened_by===req.user.id||current.cashier_user_id===req.user.id)throw fail(403);
     const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',args,t);
     if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
-    if(actual===null){
+    if(actual===null&&!cashOnly){
       await exec("UPDATE pos_shifts SET status='needs_review' WHERE merchant_id=:merchant AND id=:shift",args,t);
       await audit(req,'shift.recovery_review',{reason},t,current.id);
       return {id:current.id,status:'needs_review',reconciled:false};

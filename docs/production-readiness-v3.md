@@ -35,3 +35,6 @@ Configure merchant-specific manual QRIS/debit/credit/transfer channels by provid
 
 ## Phase 04B — Channel blind closing (QA)
 Freeze channel expectations with the method ledger; include historical/inactive channel definitions and unclassified buckets. Require complete signed non-cash actual counts and exact agreement with method totals. Channel discrepancies cannot cancel each other without individual reasons. Declaration revisions retain counts, final closing retains channel comparison. Metadata-only fields for normal closing and eligible independent manager recovery. Existing frozen legacy shifts remain compatible. No physical terminal reconciliation or settlement integration.
+
+## Phase 04B revision — cashier cash-only closing
+Default cashier flow submits only actual_cash. Server freezes recorded noncash totals and channel ledger; these are recorded receipts, not independently verified settlement or a physical EDC count. The declaration records actual_source=cash_count_ledger_noncash, and noncash_settlement_verified=false. Compatibility method totals are ledger-derived in this mode, not cashier declarations. Pending gateway attempts still block closing; detailed manual channel declarations remain supported for legacy and manager review. Declaration source cannot be changed on revision. No live payments or database changes.
