@@ -6,7 +6,7 @@ Source: Coffee Shop: Alur dan Aturan Production, 16 December 2026.
 - Append items to an open bill, including partially paid bills; preserve historical product snapshots, payment records and shift attribution.
 - Quote and commit additional lines server-side, revision-checked and merchant-scoped. Never re-open a paid bill.
 - Existing QA draft editing is retained temporarily; confirmed kitchen items will be locked and reductions routed through manager-authorized void/refund when kitchen integration is implemented.
-- Database-level uniqueness for open tables, manager-approved cancel and item-level void remain acceptance requirements.
+- Database-level uniqueness for open tables is implemented by a partial unique index; migration must be verified against existing data before release. Manager-approved cancel and item-level void remain acceptance requirements.
 
 ## Remaining phases
 02 Table occupancy independent of payment, manual release, move/merge with history.

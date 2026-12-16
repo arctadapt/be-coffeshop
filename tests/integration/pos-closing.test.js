@@ -142,6 +142,9 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  const duplicateId=randomUUID(),duplicateBody={...body,idempotency_id:duplicateId};
  const duplicateQuote=await useTerminal(f,'post','/orders/quote').send(duplicateBody);expect(duplicateQuote.status).toBe(200);
  expect((await useTerminal(f,'post','/orders').send({...duplicateBody,quote_hash:duplicateQuote.body.data.quote_hash})).status).toBe(409);
+ // The database independently rejects duplicates even if a caller bypasses the controller.
+ await expect(db.sequelize.query("INSERT INTO pos_order_drafts(id,merchant_id,shift_id,service_shift_id,cashier_user_id,customer_name,order_type,initial_request_hash,snapshot) SELECT :duplicate,merchant_id,shift_id,service_shift_id,cashier_user_id,customer_name,order_type,initial_request_hash,snapshot FROM pos_order_drafts WHERE id=:original",{replacements:{duplicate:randomUUID(),original:orderId}})).rejects.toMatchObject({parent:{code:'23505',constraint:'pos_one_open_bill_per_table'}});
+
  expect((await useTerminal(f,'post','/shifts/closing').send({actual:{...zero,cash:200000}})).status).toBe(409);
  const revised={...body,revision:1,order_type:'takeaway',table_id:undefined,products:[{id:product.id,qty:1,addons:[]}]};
  const updatedQuote=await useTerminal(f,'post','/orders/quote').send(revised);expect(updatedQuote.status).toBe(200);
