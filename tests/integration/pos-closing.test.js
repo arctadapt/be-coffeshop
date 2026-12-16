@@ -410,3 +410,35 @@ test('table move and merge preserve partial payment identity and reject stale or
  expect((await useTerminal(f,'post',path+'/merge-table').send({revision:merged.body.data.order.revision,target_order_id:third.id,target_revision:p3.order.revision})).status).toBe(409);
  expect((await useTerminal(f,'get','/orders')).body.data.orders).toHaveLength(2);
 });
+
+test('kitchen confirmation is idempotent, additions contain only new lines and queue transitions are scoped',async()=>{
+ const f=await openedFixture(),other=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Kitchen fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Drink',price:50000});
+ const table=await diningTable(f),destination=await diningTable(f,'B');
+ const body={idempotency_id:randomUUID(),customer_name:'Kitchen guest',order_type:'dine_in',table_id:table.id,products:[{id:product.id,qty:1,addons:[]}]};
+ const q=await useTerminal(f,'post','/orders/quote').send(body);
+ const created=await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash});expect(created.status).toBe(201);
+ const path='/orders/'+created.body.data.id,queue='/kitchen/tickets';
+ expect((await useTerminal(f,'post',path+'/kitchen/confirm').send({revision:1})).status).toBe(201);
+ expect((await useTerminal(f,'post',path+'/kitchen/confirm').send({revision:1})).status).toBe(200);
+ expect((await useTerminal(f,'put',path).send({...body,revision:1,quote_hash:q.body.data.quote_hash})).status).toBe(409);
+ expect((await useTerminal(f,'post',path+'/cancel').send({revision:1,reason:'Fixture'})).status).toBe(409);
+ const additional={revision:1,products:[{id:product.id,qty:2,addons:[]}]};
+ const aq=await useTerminal(f,'post',path+'/append/quote').send(additional);
+ const add=await useTerminal(f,'post',path+'/append').send({...additional,quote_hash:aq.body.data.quote_hash});expect(add.status).toBe(200);
+ let tickets=(await useTerminal(f,'get',queue)).body.data.tickets;
+ expect(tickets).toHaveLength(2);expect(tickets.find(v=>v.kind==='initial').snapshot.products[0].qty).toBe(1);expect(tickets.find(v=>v.kind==='addition').snapshot.products[0].qty).toBe(2);
+ expect((await useTerminal(other,'get',queue)).body.data.tickets).toEqual([]);
+ const move=await useTerminal(f,'post',path+'/move-table').send({revision:2,table_id:destination.id,table_revision:0});expect(move.status).toBe(200);
+ tickets=(await useTerminal(f,'get',queue)).body.data.tickets;
+ expect(tickets.every(v=>v.table_info.id===destination.id&&v.notice)).toBe(true);
+ const ticket=tickets[0],statusPath=queue+'/'+ticket.id+'/status';
+ expect((await useTerminal(other,'post',statusPath).send({revision:ticket.revision,status:'preparing'})).status).toBe(404);
+ expect((await useTerminal(f,'post',statusPath).send({revision:ticket.revision,status:'ready'})).status).toBe(409);
+ const accepted=await useTerminal(f,'post',statusPath).send({revision:ticket.revision,status:'preparing'});expect(accepted.status).toBe(200);
+ expect((await useTerminal(f,'post',statusPath).send({revision:ticket.revision,status:'preparing'})).status).toBe(409);
+ const ready=await useTerminal(f,'post',statusPath).send({revision:accepted.body.data.revision,status:'ready'});expect(ready.status).toBe(200);
+ expect((await useTerminal(f,'post',statusPath).send({revision:ready.body.data.revision,status:'delivered'})).status).toBe(200);
+ expect((await useTerminal(f,'get',queue)).body.data.tickets).toHaveLength(1);
+});

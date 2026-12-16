@@ -26,3 +26,6 @@ Persist occupancy independently of bill payment; manually release only when no a
 
 ## Phase 02B/C — Move and merge (QA)
 Move an open dine-in bill to a physically available table using both bill and table revisions. Merge two current-shift open bills with at most one paid bill; retain the paid order ID, archive the absorbed bill with successor reference, and preserve original line snapshots and payment records. Reject different tax configurations or combined rounding discrepancies rather than silently alter totals. Source tables remain occupied until manually released. Kitchen notification, manager approvals and production rollout remain pending.
+
+## Phase 03A — Kitchen queue (QA)
+Explicit confirmation of a cashier draft creates a durable initial ticket, independently of payment. Subsequent append operations atomically create addition-only tickets. Confirmed draft replacement and ordinary cancellation are blocked. Tickets keep original order IDs while routing to the current table after move/merge. Status updates are revision-checked and audited. The existing paid print outbox remains a separate legacy QA feature; do not operate both as production preparation queues. Customer self-order webhook integration, dedicated barista authorization, printer fallback, configurable delay alerts and manager void/refund synchronization remain release blockers.

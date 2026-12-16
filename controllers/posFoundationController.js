@@ -302,7 +302,8 @@ const recoveryCandidates=handle(async(req,res)=>{
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit});
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
+const kitchen=require('./posKitchenController')({tx,terminal,shift,select,base,handle,id,audit});
 const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const handover=require('./posHandoverController')({tx,terminal,shift,select,base,handle,id,audit});
 const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,handle,clean,audit});
-module.exports={dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+module.exports={kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};

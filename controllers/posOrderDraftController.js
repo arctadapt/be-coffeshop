@@ -1,5 +1,6 @@
 'use strict';
 const {enqueuePaidDocuments}=require('../utils/posPrintDocuments');
+const kitchen=require('../utils/posKitchen');
 const {createHash}=require('node:crypto');
 const db=require('../models');
 const money=require('../utils/cashierMoney');
@@ -158,7 +159,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return {page,limit,orders:orders.map(o=>({...o,payment_received:Number(o.payment_received)}))};
   });res.sendSuccess(result,'Pending POS orders');
  });
- const detail=handle(async(req,res)=>res.sendSuccess(await tx(req,async t=>{const row=await read(req,await active(req,t),id(req.params.id),t);const summary=await paymentSummary(row,await paymentRows(req,row.id,t),req,t);return {...summary.order,payment_received:summary.paid};}),'POS order detail'));
+ const detail=handle(async(req,res)=>res.sendSuccess(await tx(req,async t=>{const row=await read(req,await active(req,t),id(req.params.id),t);const summary=await paymentSummary(row,await paymentRows(req,row.id,t),req,t);return {...summary.order,payment_received:summary.paid,kitchen_confirmed:await kitchen.confirmed(select,{...base(req),order:row.id},t)};}),'POS order detail'));
  const create=handle(async(req,res)=>{
   const order=id(req.body?.idempotency_id),body=orderBody(req.body,clean),hash=digest(body);
   const result=await tx(req,async t=>{
@@ -182,6 +183,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const current=await active(req,t),old=await read(req,current,order,t);
    if(old.status!=='pending'||old.revision!==revision||old.snapshot.merge_history?.length||old.snapshot.table_history?.length)throw fail(409);
    await assertUnpaid(req,order,t);
+   if(await kitchen.confirmed(select,{...base(req),order},t))throw fail(409);
    const snapshot=await priced(body,req,t);
    assertQuote(req,current,body,snapshot);
    await assertTableFree(req,body,order,t);
@@ -221,8 +223,10 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    if(typeof req.body?.quote_hash!=='string'||req.body.quote_hash!==a.quote_hash)throw fail(409);
    const [row]=await select('UPDATE pos_order_drafts SET snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order AND revision=:revision AND status=\'pending\' RETURNING '+fields,{...scope(req,a.current),order:a.old.id,revision:a.old.revision,snapshot:JSON.stringify(a.snapshot)},t);
    if(!row)throw fail(409);
+   const kitchen_confirmed=await kitchen.confirmed(select,{...base(req),order:a.old.id},t);
+   if(kitchen_confirmed)await kitchen.enqueue(select,{...base(req),order:a.old.id},row,a.added,'addition',t);
    await audit(req,'order.items_appended',{order_id:row.id,revision:row.revision,previous_total:a.old.snapshot.total,total:a.snapshot.total,added:a.added,payment_received:a.paid},t,a.current.id);
-   return {...row,payment_received:a.paid};
+   return {...row,payment_received:a.paid,kitchen_confirmed};
   });res.sendSuccess(result,'Additional items saved');
  });
  // All table operations run under the same merchant transaction lock.
@@ -251,8 +255,10 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const snapshot={...a.row.snapshot,table,table_history:[...(a.row.snapshot.table_history||[]),{from,to:table,revision:revision+1}]};
    const [row]=await select('UPDATE pos_order_drafts SET snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order,snapshot:JSON.stringify(snapshot)},t);
    await markOccupied(req,table,t);await markOccupied(req,from,t);
+   const kitchen_confirmed=await kitchen.confirmed(select,{...base(req),order},t);
+   if(kitchen_confirmed)await kitchen.relocate(select,base(req),order,order,table,'Pindah dari '+from.label,t);
    await audit(req,'order.table_moved',{order_id:order,from,to:table,revision:row.revision,payment_received:a.paid},t,current.id);
-   return {...row,payment_received:a.paid};
+   return {...row,payment_received:a.paid,kitchen_confirmed};
   });res.sendSuccess(result,'Table moved');
  });
  const mergeTable=handle(async(req,res)=>{
@@ -263,6 +269,8 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const a=await transferable(req,current,source,revision,t),b=await transferable(req,current,target,targetRevision,t);
    if(a.row.snapshot.table.id===b.row.snapshot.table.id||(a.paid>0&&b.paid>0))throw fail(409);
    // Keep the ID with payments so no ledger rows or gateway references need rewriting.
+   const confirmedA=await kitchen.confirmed(select,{...base(req),order:source},t),confirmedB=await kitchen.confirmed(select,{...base(req),order:target},t);
+   if(confirmedA!==confirmedB)throw fail(409);
    const survivor=a.paid>0?a:b,absorbed=survivor===a?b:a;
    const table=b.row.snapshot.table,from=a.row.snapshot.table;
    await tableTarget(req,table.id,t);await tableTarget(req,from.id,t);
@@ -279,8 +287,9 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    await select("UPDATE pos_order_drafts SET status='cancelled',cancelled_reason=:reason,snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING id",{...scope(req,current),order:absorbed.row.id,reason:'Merged into '+survivor.row.id,snapshot:JSON.stringify(archived)},t);
    const [row]=await select('UPDATE pos_order_drafts SET snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order:survivor.row.id,snapshot:JSON.stringify(snapshot)},t);
    await markOccupied(req,table,t);await markOccupied(req,from,t);
+   if(confirmedA){await kitchen.relocate(select,base(req),survivor.row.id,survivor.row.id,table,'Tagihan digabung',t);await kitchen.relocate(select,base(req),absorbed.row.id,survivor.row.id,table,'Digabung dari '+from.label,t);}
    await audit(req,'order.tables_merged',{...history,total:totals.total,payment_received:survivor.paid,revision:row.revision},t,current.id);
-   return {order:{...row,payment_received:survivor.paid},absorbed_order_id:absorbed.row.id};
+   return {order:{...row,payment_received:survivor.paid,kitchen_confirmed:confirmedA},absorbed_order_id:absorbed.row.id};
   });res.sendSuccess(result,'Table bills merged');
  });
  const cancel=handle(async(req,res)=>{
@@ -290,6 +299,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const current=await active(req,t),old=await read(req,current,order,t);
    if(old.status!=='pending'||old.revision!==revision)throw fail(409);
    await assertUnpaid(req,order,t);
+   if(await kitchen.confirmed(select,{...base(req),order},t))throw fail(409);
    const [row]=await select("UPDATE pos_order_drafts SET status='cancelled',cancelled_reason=:reason,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING "+fields,{...scope(req,current),order,reason},t);
    await audit(req,'order.draft_cancelled',{order_id:row.id,revision:row.revision,reason,cashier_user_id:current.cashier_user_id},t,current.id);
    return row;
