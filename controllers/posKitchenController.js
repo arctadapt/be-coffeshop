@@ -40,7 +40,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
    const [old]=await select("SELECT "+fields+" FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND id=:ticket FOR UPDATE",args,t);
    if(!old)throw fail(404);
    if(old.revision!==revision||transitions[old.status]!==status)throw fail(409);
-   const [row]=await select("UPDATE pos_kitchen_tickets SET status=:status,revision=revision+1,accepted_at=CASE WHEN :status='preparing' THEN now() ELSE accepted_at END,updated_at=now() WHERE merchant_id=:merchant AND id=:ticket RETURNING "+fields,args,t);
+   const [row]=await select("UPDATE pos_kitchen_tickets SET status=:status,revision=revision+1,accepted_at=CASE WHEN :status = 'preparing' THEN now() ELSE accepted_at END,updated_at=now() WHERE merchant_id=:merchant AND id=:ticket RETURNING "+fields,args,t);
    await audit(req,'kitchen.status_changed',{ticket_id:ticket,from:old.status,to:status,revision:row.revision},t,current.id);return row;
   });res.sendSuccess(result,'Kitchen status updated');
  });

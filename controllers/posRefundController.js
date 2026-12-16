@@ -81,7 +81,7 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
    }
    const [updated]=await select("UPDATE pos_order_drafts SET status=:status,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order RETURNING id,shift_id,status,revision,customer_name,snapshot",{...args,status:kind==='void'?'voided':row.status},t);
    if(kind==='void'){
-    const cancelled=await select("UPDATE pos_kitchen_tickets SET status='cancelled',notice='Void manager: '||:reason,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND order_id=:order AND status IN ('new','preparing','ready') RETURNING id",args,t);
+    const cancelled=await select("UPDATE pos_kitchen_tickets SET status='cancelled',notice='Void manager: ' || :reason,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND order_id=:order AND status IN ('new','preparing','ready') RETURNING id",args,t);
     if(cancelled.length)await audit(req,'kitchen.order_voided',{order_id:orderId,ticket_ids:cancelled.map(t=>t.id),reason},t,row.shift_id);
    }
    await audit(req,'payment.manual_qa_'+kind,{order_id:orderId,operation_id:operation,amount:entries.reduce((s,e)=>s+e.amount,0),manager_user_id:req.user.id,reason},t,row.shift_id);
