@@ -43,7 +43,8 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
  const detail=handle(async(req,res)=>{
   const result=await tx(req,async t=>{
    const row=await read(req,id(req.params.id),t),c=await context(req,row,t);
-   return {order:{id:row.id,revision:row.revision,status:row.status,customer_name:row.customer_name,total:Number(row.snapshot.total),table:row.snapshot.table||null,products:row.snapshot.products.map((p,i)=>({...p,line_index:i,kitchen_status:c.tickets.length?c.allLines[i]?.ticket.status||'unknown':null}))},paid:c.paid,blocked:c.blocked,history:c.history};
+   const [noncash]=await select("SELECT id FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order AND (method<>'cash' OR mode<>'manual_qa' OR shift_id<>:shift) LIMIT 1",c.args,t);
+   return {cash_refund_eligible:!noncash&&!c.blocked,taxes:row.snapshot.taxes.map(tax=>({name:tax.name,percentage:tax.percentage})),order:{id:row.id,revision:row.revision,status:row.status,customer_name:row.customer_name,total:Number(row.snapshot.total),table:row.snapshot.table||null,products:row.snapshot.products.map((p,i)=>({...p,line_index:i,kitchen_status:c.tickets.length?c.allLines[i]?.ticket.status||'unknown':null}))},paid:c.paid,blocked:c.blocked,history:c.history};
   });res.sendSuccess(result,'Void detail');
  });
  const record=handle(async(req,res)=>{
