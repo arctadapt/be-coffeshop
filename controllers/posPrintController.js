@@ -10,7 +10,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   return current;
  }
  const scope=(req,current)=>({...base(req),shift:current.id,cashier:current.cashier_user_id});
- const allowedSql="(o.status='paid' AND o.revision=j.order_revision AND NOT EXISTS(SELECT 1 FROM pos_qris_attempts q WHERE q.merchant_id=j.merchant_id AND q.order_id=j.order_id AND q.status NOT IN ('settled','released')))";
+ const allowedSql="(o.status='paid' AND o.revision=j.order_revision AND (j.kind<>'kitchen_ticket' OR NOT EXISTS(SELECT 1 FROM pos_kitchen_tickets k WHERE k.merchant_id=j.merchant_id AND k.order_id=j.order_id)) AND NOT EXISTS(SELECT 1 FROM pos_qris_attempts q WHERE q.merchant_id=j.merchant_id AND q.order_id=j.order_id AND q.status NOT IN ('settled','released')))";
  async function read(req,current,jobId,t){
   const [job]=await select('SELECT '+jobFields+',j.snapshot,'+allowedSql+' AS printable FROM pos_print_jobs j JOIN pos_order_drafts o ON o.id=j.order_id AND o.merchant_id=j.merchant_id WHERE j.id=:job AND j.merchant_id=:merchant AND j.shift_id=:shift FOR UPDATE OF j,o',{...scope(req,current),job:jobId},t);
   if(!job)throw fail(404);

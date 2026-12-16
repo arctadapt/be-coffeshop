@@ -16,6 +16,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
    if(row.revision!==revision||!['pending','paid'].includes(row.status))throw fail(409);
    const [blocked]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND status NOT IN ('settled','released') LIMIT 1",scope,t);if(blocked)throw fail(409);
    if(await confirmed(select,scope,t))return {created:false};
+   const [printed]=await select("SELECT a.id FROM pos_print_jobs j JOIN pos_print_attempts a ON a.job_id=j.id WHERE j.merchant_id=:merchant AND j.order_id=:order AND j.kind='kitchen_ticket' LIMIT 1",scope,t);if(printed)throw fail(409);
    const ticket=await enqueue(select,scope,row,row.snapshot.products,'initial',t);
    if(!ticket)throw fail(409);
    await audit(req,'kitchen.order_confirmed',{order_id:order,ticket_id:ticket.id,revision},t,current.id);
