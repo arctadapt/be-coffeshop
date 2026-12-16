@@ -3,6 +3,7 @@ const {createHash,randomUUID}=require('node:crypto');
 const {fail,verifyManagerPin}=require('../utils/posSecurity');
 const {rupiah,pinFormat}=require('../utils/posFoundation');
 const {pagination}=require('../utils/cashierPagination');
+const {quoteReturn}=require('../utils/posProductReturn');
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 module.exports=({tx,select,base,handle,id,clean,audit,staffIsActive})=>{
  async function destination(req,shiftId,t){
@@ -47,6 +48,12 @@ module.exports=({tx,select,base,handle,id,clean,audit,staffIsActive})=>{
   if(!readOnly&&settings?.operating_status!=='open')throw fail(409);
   return row;
  }
+ async function returnContext(req,row,t){
+  const args={...base(req),order:row.id};
+  const history=await select('SELECT operation_id,line_index,quantity,disposition,product_snapshot,created_at,shift_id FROM pos_product_returns WHERE merchant_id=:merchant AND order_id=:order ORDER BY created_at,operation_id,line_index',args,t);
+  const tickets=await select("SELECT status,snapshot,correction_pending FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND order_id=:order AND status<>'cancelled' ORDER BY order_revision,id FOR UPDATE",args,t);
+  return {history,tickets};
+ }
  async function summary(req,row,t){
   const args={...base(req),order:row.id,shift:row.shift_id};
   const payments=await select(`SELECT p.id,p.method,p.mode,p.amount,p.reference,p.created_at,p.shift_id AS payment_shift_id,p.channel_snapshot,
@@ -59,7 +66,10 @@ module.exports=({tx,select,base,handle,id,clean,audit,staffIsActive})=>{
     FROM pos_refunds r JOIN pos_refund_operations o ON o.id=r.operation_id
     WHERE r.merchant_id=:merchant AND r.order_id=:order ORDER BY r.created_at,r.id`,args,t);
   const paid=rupiah(entries.reduce((s,p)=>s+p.amount,0)),refunded=rupiah(entries.reduce((s,p)=>s+p.refunded,0));
-  return {order:{id:row.id,shift_id:row.shift_id,status:row.status,revision:row.revision,customer_name:row.customer_name,total:Number(row.snapshot.total)},payments:entries,refunds,paid,refunded,refundable:paid-refunded,mode:'manual_qa'};
+  const {history,tickets}=await returnContext(req,row,t);
+  let returnEligible=false;
+  if(row.status==='paid'&&paid===Number(row.snapshot.total)){try{quoteReturn(row.snapshot,tickets,history,refunded,[]);returnEligible=true;}catch(e){if(![409,422].includes(e.status||e.statusCode))throw e;}}
+  return {order:{id:row.id,shift_id:row.shift_id,status:row.status,revision:row.revision,customer_name:row.customer_name,total:Number(row.snapshot.total)},payments:entries,refunds,paid,refunded,refundable:paid-refunded,mode:'manual_qa',product_returns:history,return_eligible:returnEligible,return_products:row.snapshot.products.map((p,i)=>({...p,line_index:i,returnable_qty:p.qty-history.filter(h=>h.line_index===i).reduce((n,h)=>n+Number(h.quantity),0)})),return_taxes:row.snapshot.taxes.map(t=>({name:t.name,percentage:t.percentage}))};
  }
  const detail=handle(async(req,res)=>{
   const target=req.query.refund_shift_id===undefined?null:id(req.query.refund_shift_id);
@@ -84,7 +94,14 @@ module.exports=({tx,select,base,handle,id,clean,audit,staffIsActive})=>{
   if(!Array.isArray(raw)||!raw.length||raw.length>100)throw fail(422);
   const entries=raw.map(e=>({payment_id:id(e?.payment_id),amount:rupiah(e?.amount),reference:e?.reference==null?null:clean(e.reference,120)})).sort((a,b)=>a.payment_id.localeCompare(b.payment_id));
   if(entries.some(e=>!e.amount)||new Set(entries.map(e=>e.payment_id)).size!==entries.length)throw fail(422);
-  const requestHash=hash({kind,revision,reason,entries,...(target?{refund_shift_id:target}:{})});
+  const rawReturn=req.body?.return_items;
+  if(rawReturn!==undefined&&(kind!=='refund'||!Array.isArray(rawReturn)||!rawReturn.length||rawReturn.length>100))throw fail(422);
+  const returnItems=rawReturn?.map(e=>{
+   if(!Number.isSafeInteger(e?.line_index)||e.line_index<0||!Number.isSafeInteger(e.quantity)||e.quantity<1||!['discarded','quality_review'].includes(e.disposition))throw fail(422);
+   return {line_index:e.line_index,quantity:e.quantity,disposition:e.disposition};
+  }).sort((a,b)=>a.line_index-b.line_index);
+  if(returnItems&&new Set(returnItems.map(e=>e.line_index)).size!==returnItems.length)throw fail(422);
+  const requestHash=hash({kind,revision,reason,entries,...(target?{refund_shift_id:target}:{}),...(returnItems?{return_items:returnItems}:{})});
   const result=await tx(req,async t=>{
    const row=await order(req,orderId,t,target,!!target);
    const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
@@ -98,6 +115,9 @@ module.exports=({tx,select,base,handle,id,clean,audit,staffIsActive})=>{
    if(gateway)throw fail(409);
    const prior=await summary(req,row,t);
    if(!prior.refundable)throw fail(409);
+   let returned=null;
+   if(returnItems){if(!prior.return_eligible)throw fail(409);const c=await returnContext(req,row,t);returned=quoteReturn(row.snapshot,c.tickets,c.history,prior.refunded,returnItems);if(!returned.amount||returned.amount!==entries.reduce((n,e)=>n+e.amount,0))throw fail(422);}
+   else if(prior.product_returns.length)throw fail(409);
    for(const e of entries){
     const payment=prior.payments.find(p=>p.id===e.payment_id);
     if(!payment||payment.mode!=='manual_qa'||e.amount>payment.refundable)throw fail(422);
@@ -112,6 +132,13 @@ module.exports=({tx,select,base,handle,id,clean,audit,staffIsActive})=>{
     const payment=prior.payments.find(p=>p.id===e.payment_id);
     const [item]=await select('INSERT INTO pos_refunds(id,merchant_id,order_id,shift_id,operation_id,payment_id,method,amount,reference) VALUES(:id,:merchant,:order,:shift,:operation,:payment,:method,:amount,:reference) ON CONFLICT DO NOTHING RETURNING id',{...args,id:randomUUID(),payment:e.payment_id,method:payment.method,amount:e.amount,reference:e.reference},t);
     if(!item)throw fail(409);
+   }
+   if(returned){
+    for(const item of returned.items){
+     const [saved]=await select('INSERT INTO pos_product_returns(id,merchant_id,order_id,shift_id,operation_id,line_index,quantity,disposition,product_snapshot) VALUES(:id,:merchant,:order,:shift,:operation,:line,:quantity,:disposition,CAST(:product AS jsonb)) RETURNING id',{...args,id:randomUUID(),line:item.line_index,quantity:item.quantity,disposition:item.disposition,product:JSON.stringify(item.product)},t);
+     if(!saved)throw fail(409);
+    }
+    await audit(req,'order.product_return_recorded',{order_id:orderId,operation_id:operation,amount:returned.amount,items:returned.items,inventory_restocked:false},t,args.shift);
    }
    const [updated]=await select("UPDATE pos_order_drafts SET status=:status,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order RETURNING id,shift_id,status,revision,customer_name,snapshot",{...args,status:kind==='void'?'voided':row.status},t);
    if(kind==='void'){

@@ -59,3 +59,6 @@ Preparing/ready tickets require explicit manager confirmation; retain surviving 
 
 ## Phase 05C.1 — Cross-shift financial refund (QA)
 A separate manager can record a manual QA refund against a paid bill from a closed shift with an explicitly selected active receiving shift in the same merchant. Preserve original payment identity and closing snapshots; attribute refunds and per-channel movements to refund shift, not payment shift. Enforce remaining refundable amount, distinct noncash reference, active terminal/cashier and PIN, reject simulated ledger mixing. Same-shift path stays compatible. Paid order products and original receipt remain immutable. Physical return disposition, handed-over bills, and live gateway refunds are separate remaining work.
+
+## Phase 05C.2 — Delivered product return with refund (QA)
+Record returned quantities and disposition (discarded or quality review) linked to the immutable refund operation. Require delivered ticket mapping, original paid snapshot and exact cumulative repricing against original tax rates. Prevent quantity over-return and mixed standalone refund/return histories. Original receipt and delivered kitchen tickets remain unchanged; no inventory restock or actual bank refund. Supports original or selected active receiving shift, subject to existing refund constraints.

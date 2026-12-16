@@ -657,3 +657,29 @@ test('later-shift refund preserves closed snapshot and attributes cash and chann
  expect((await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}})).status).toBe(200);
  const report=await auth(f,'get','/shifts/'+target+'/payment-channels',f.managerToken);expect(report.body.data.channels).toEqual(expect.arrayContaining([expect.objectContaining({method:'qris',received:'0',refunded:'15000',net:'-15000'})]));
 });
+
+test('delivered product return records quantity and disposition without rewriting receipt',async()=>{
+ const f=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Return fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Latte',price:30000});
+ const body={idempotency_id:randomUUID(),customer_name:'Return guest',order_type:'takeaway',products:[{id:product.id,qty:3,addons:[]}]};
+ const q=await useTerminal(f,'post','/orders/quote').send(body);expect((await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash})).status).toBe(201);
+ const path='/orders/'+body.idempotency_id;
+ const ticket=(await useTerminal(f,'post',path+'/kitchen/confirm').send({revision:1})).body.data.ticket_id;
+ const kPath='/kitchen/tickets/'+ticket+'/status';
+ for(const [i,status] of ['preparing','ready','delivered'].entries())expect((await useTerminal(f,'post',kPath).send({revision:i+1,status})).status).toBe(200);
+ const paymentId=randomUUID();expect((await useTerminal(f,'post',path+'/payments').send({idempotency_id:paymentId,revision:1,mode:'manual_qa',confirmed:true,method:'cash',tendered:90000})).status).toBe(201);
+ expect((await auth(f,'put','/manager/pin',f.managerToken).send({pin:'456789',password})).status).toBe(200);
+ const get=()=>auth(f,'get',path+'/refunds',f.managerToken);
+ expect((await get()).body.data).toMatchObject({return_eligible:true,return_products:[{returnable_qty:3}]});
+ const approval={idempotency_id:randomUUID(),kind:'refund',revision:2,manager_pin:'456789',reason:'Returned drink QA',mode:'manual_qa',confirmed:true,return_items:[{line_index:0,quantity:1,disposition:'discarded'}],entries:[{payment_id:paymentId,amount:30000}]};
+ const record=body=>auth(f,'post',path+'/refunds',f.managerToken).send(body);
+ expect((await record({...approval,entries:[{payment_id:paymentId,amount:29000}]})).status).toBe(422);
+ const first=await record(approval);expect(first.status).toBe(201);expect(first.body.data).toMatchObject({refunded:30000,return_products:[{returnable_qty:2}],product_returns:[{line_index:0,quantity:1,disposition:'discarded'}],order:{status:'paid',total:90000,revision:3}});
+ expect((await record(approval)).status).toBe(200);
+ const second={...approval,idempotency_id:randomUUID(),revision:3,return_items:[{line_index:0,quantity:2,disposition:'quality_review'}],entries:[{payment_id:paymentId,amount:60000}]};
+ expect((await record(second)).status).toBe(201);
+ const [receipt]=await db.sequelize.query("SELECT snapshot FROM pos_print_jobs WHERE order_id=:order AND kind='paid_receipt'",{replacements:{order:body.idempotency_id},type:db.Sequelize.QueryTypes.SELECT});expect(receipt.snapshot).toMatchObject({total:90000,products:[{qty:3}]});
+ const [k]=await db.sequelize.query("SELECT status,snapshot FROM pos_kitchen_tickets WHERE id=:ticket",{replacements:{ticket},type:db.Sequelize.QueryTypes.SELECT});expect(k).toMatchObject({status:'delivered',snapshot:{products:[{qty:3}]}});
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual_cash:200000})).body.data).toMatchObject({expected:{cash:200000},canFinalize:true});
+});
