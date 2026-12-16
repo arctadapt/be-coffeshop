@@ -386,3 +386,27 @@ test('append after partial payment preserves original prices and payment ledger,
  expect(final.status).toBe(201);expect(final.body.data.order.status).toBe('paid');
  expect((await useTerminal(f,'post',path+'/append/quote').send({...body,revision:final.body.data.order.revision})).status).toBe(409);
 });
+
+test('table move and merge preserve partial payment identity and reject stale or doubly paid bills',async()=>{
+ const f=await openedFixture(),other=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Table fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Drink',price:50000});
+ const a=await diningTable(f,'A'),b=await diningTable(f,'B'),c=await diningTable(f,'C'),foreign=await diningTable(other,'Foreign');
+ async function order(table){const body={idempotency_id:randomUUID(),customer_name:'Fixture guest',order_type:'dine_in',table_id:table.id,products:[{id:product.id,qty:1,addons:[]}]};const quote=await useTerminal(f,'post','/orders/quote').send(body);expect(quote.status).toBe(200);const saved=await useTerminal(f,'post','/orders').send({...body,quote_hash:quote.body.data.quote_hash});expect(saved.status).toBe(201);return saved.body.data;}
+ async function pay(o){const r=await useTerminal(f,'post','/orders/'+o.id+'/payments').send({idempotency_id:randomUUID(),revision:o.revision,mode:'manual_qa',confirmed:true,method:'cash',tendered:10000});expect(r.status).toBe(201);return r.body.data;}
+ const first=await order(a),second=await order(b),paid=await pay(first);
+ const path='/orders/'+first.id;
+ const move={revision:paid.order.revision,table_id:c.id,table_revision:0};
+ expect((await useTerminal(f,'post',path+'/move-table').send({...move,table_id:foreign.id})).status).toBe(404);
+ expect((await useTerminal(f,'post',path+'/move-table').send({...move,table_id:b.id})).status).toBe(409);
+ const moved=await useTerminal(f,'post',path+'/move-table').send(move);expect(moved.status).toBe(200);expect(moved.body.data).toMatchObject({id:first.id,payment_received:10000,snapshot:{table:c,total:50000}});
+ expect((await useTerminal(f,'post',path+'/move-table').send(move)).status).toBe(409);
+ const merge={revision:moved.body.data.revision,target_order_id:second.id,target_revision:second.revision};
+ const merged=await useTerminal(f,'post',path+'/merge-table').send(merge);expect(merged.status).toBe(200);
+ expect(merged.body.data).toMatchObject({absorbed_order_id:second.id,order:{id:first.id,payment_received:10000,snapshot:{table:b,total:100000}}});
+ const archive=(await useTerminal(f,'get','/orders/'+second.id)).body.data;expect(archive).toMatchObject({status:'cancelled',snapshot:{merged_into:first.id,total:50000}});
+ const summary=(await useTerminal(f,'get',path+'/payments')).body.data;expect(summary.payments).toEqual(paid.payments);expect(summary.remaining).toBe(90000);
+ const third=await order(c),p3=await pay(third);
+ expect((await useTerminal(f,'post',path+'/merge-table').send({revision:merged.body.data.order.revision,target_order_id:third.id,target_revision:p3.order.revision})).status).toBe(409);
+ expect((await useTerminal(f,'get','/orders')).body.data.orders).toHaveLength(2);
+});

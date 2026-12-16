@@ -180,7 +180,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   if(!Number.isSafeInteger(revision)||revision<1)throw fail(422);
   const result=await tx(req,async t=>{
    const current=await active(req,t),old=await read(req,current,order,t);
-   if(old.status!=='pending'||old.revision!==revision)throw fail(409);
+   if(old.status!=='pending'||old.revision!==revision||old.snapshot.merge_history?.length||old.snapshot.table_history?.length)throw fail(409);
    await assertUnpaid(req,order,t);
    const snapshot=await priced(body,req,t);
    assertQuote(req,current,body,snapshot);
@@ -225,6 +225,64 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return {...row,payment_received:a.paid};
   });res.sendSuccess(result,'Additional items saved');
  });
+ // All table operations run under the same merchant transaction lock.
+ async function tableTarget(req,table,t){
+  const [row]=await select('SELECT id,label,occupied_at,occupancy_revision FROM dining_tables WHERE merchant_id=:merchant AND id=:table AND active=true FOR UPDATE',{...base(req),table},t);
+  if(!row)throw fail(404);return row;
+ }
+ async function transferable(req,current,order,revision,t){
+  if(!Number.isSafeInteger(revision)||revision<1)throw fail(422);
+  const row=await read(req,current,order,t);
+  if(row.status!=='pending'||row.revision!==revision||row.order_type!=='dine_in'||!row.snapshot.table?.id)throw fail(409);
+  await assertNoUnresolvedGateway(req,order,t);
+  const summary=await paymentSummary(row,await paymentRows(req,order,t),req,t);
+  if(summary.refunded||summary.remaining<=0)throw fail(409);
+  return {row,paid:summary.paid};
+ }
+ const moveTable=handle(async(req,res)=>{
+  const order=id(req.params.id),destination=id(req.body?.table_id),revision=req.body?.revision,tableRevision=req.body?.table_revision;
+  if(!Number.isSafeInteger(tableRevision)||tableRevision<0)throw fail(422);
+  const result=await tx(req,async t=>{
+   const current=await active(req,t),a=await transferable(req,current,order,revision,t);
+   const from=a.row.snapshot.table,to=await tableTarget(req,destination,t);
+   if(from.id===to.id||to.occupied_at||to.occupancy_revision!==tableRevision)throw fail(409);
+   await assertTableFree(req,{table_id:to.id},order,t);
+   const table={id:to.id,label:to.label};
+   const snapshot={...a.row.snapshot,table,table_history:[...(a.row.snapshot.table_history||[]),{from,to:table,revision:revision+1}]};
+   const [row]=await select('UPDATE pos_order_drafts SET snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order,snapshot:JSON.stringify(snapshot)},t);
+   await markOccupied(req,table,t);await markOccupied(req,from,t);
+   await audit(req,'order.table_moved',{order_id:order,from,to:table,revision:row.revision,payment_received:a.paid},t,current.id);
+   return {...row,payment_received:a.paid};
+  });res.sendSuccess(result,'Table moved');
+ });
+ const mergeTable=handle(async(req,res)=>{
+  const source=id(req.params.id),target=id(req.body?.target_order_id),revision=req.body?.revision,targetRevision=req.body?.target_revision;
+  if(source===target)throw fail(422);
+  const result=await tx(req,async t=>{
+   const current=await active(req,t);
+   const a=await transferable(req,current,source,revision,t),b=await transferable(req,current,target,targetRevision,t);
+   if(a.row.snapshot.table.id===b.row.snapshot.table.id||(a.paid>0&&b.paid>0))throw fail(409);
+   // Keep the ID with payments so no ledger rows or gateway references need rewriting.
+   const survivor=a.paid>0?a:b,absorbed=survivor===a?b:a;
+   const table=b.row.snapshot.table,from=a.row.snapshot.table;
+   await tableTarget(req,table.id,t);await tableTarget(req,from.id,t);
+   const x=survivor.row.snapshot,y=absorbed.row.snapshot;
+   const taxKey=s=>JSON.stringify((s.taxes||[]).map(v=>[v.id,v.name,v.desc,v.percentage]));
+   if(!Array.isArray(x.taxes)||!Array.isArray(y.taxes)||taxKey(x)!==taxKey(y)||x.products.length+y.products.length>100)throw fail(409);
+   const products=[...x.products,...y.products],totals=money.orderTotals(products,x.taxes);
+   // Do not silently change the combined amount due because of tax rounding.
+   if(totals.total!==Number(x.total)+Number(y.total))throw fail(409);
+   const history={source_order_id:source,target_order_id:target,absorbed_order_id:absorbed.row.id,retained_order_id:survivor.row.id,source_table:from,target_table:table,absorbed_line_start:x.products.length,absorbed_line_count:y.products.length,source_revision:revision,target_revision:targetRevision};
+   const snapshot={...x,...totals,products,table,merge_history:[...(x.merge_history||[]),...(y.merge_history||[]),history]};
+   // Retain the absorbed snapshot and explicitly mark its successor.
+   const archived={...y,merged_into:survivor.row.id};
+   await select("UPDATE pos_order_drafts SET status='cancelled',cancelled_reason=:reason,snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING id",{...scope(req,current),order:absorbed.row.id,reason:'Merged into '+survivor.row.id,snapshot:JSON.stringify(archived)},t);
+   const [row]=await select('UPDATE pos_order_drafts SET snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order:survivor.row.id,snapshot:JSON.stringify(snapshot)},t);
+   await markOccupied(req,table,t);await markOccupied(req,from,t);
+   await audit(req,'order.tables_merged',{...history,total:totals.total,payment_received:survivor.paid,revision:row.revision},t,current.id);
+   return {order:{...row,payment_received:survivor.paid},absorbed_order_id:absorbed.row.id};
+  });res.sendSuccess(result,'Table bills merged');
+ });
  const cancel=handle(async(req,res)=>{
   const order=id(req.params.id),reason=clean(req.body?.reason,500),revision=req.body?.revision;
   if(!Number.isSafeInteger(revision)||revision<1)throw fail(422);
@@ -237,5 +295,5 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return row;
   });res.sendSuccess(result,'POS draft cancelled');
  });
- return {tables,releaseTable,catalog,list,detail,quote,create,update,appendQuote,append,cancel,paymentDetail,recordPayment};
+ return {tables,releaseTable,catalog,list,detail,quote,create,update,appendQuote,append,moveTable,mergeTable,cancel,paymentDetail,recordPayment};
 };

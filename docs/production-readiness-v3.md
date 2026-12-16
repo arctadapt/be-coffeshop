@@ -23,3 +23,6 @@ No changes to live database or activation of QA flags in hosted environments. Pa
 
 ## Phase 02A — Table occupancy
 Persist occupancy independently of bill payment; manually release only when no active bill remains. Release uses an occupancy revision and merchant lock, with audit attribution. Existing pending bills are backfilled; physical occupancy of historical paid bills cannot be inferred and must be reconciled before rollout. Move/merge and kitchen notifications remain subsequent work.
+
+## Phase 02B/C — Move and merge (QA)
+Move an open dine-in bill to a physically available table using both bill and table revisions. Merge two current-shift open bills with at most one paid bill; retain the paid order ID, archive the absorbed bill with successor reference, and preserve original line snapshots and payment records. Reject different tax configurations or combined rounding discrepancies rather than silently alter totals. Source tables remain occupied until manually released. Kitchen notification, manager approvals and production rollout remain pending.

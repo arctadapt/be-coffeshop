@@ -41,6 +41,8 @@ module.exports=express=>{
   router.put('/orders/:id',pos.orderDrafts.update);
   router.post('/orders/:id/append/quote',pos.orderDrafts.appendQuote);
   router.post('/orders/:id/append',pos.orderDrafts.append);
+  router.post('/orders/:id/move-table',pos.orderDrafts.moveTable);
+  router.post('/orders/:id/merge-table',pos.orderDrafts.mergeTable);
   router.post('/orders/:id/cancel',pos.orderDrafts.cancel);
   router.get('/orders/:id/payments',pos.orderDrafts.paymentDetail);
   router.post('/orders/:id/payments',pos.orderDrafts.recordPayment);
