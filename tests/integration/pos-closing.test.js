@@ -558,3 +558,28 @@ test('canonical QRIS status credits once, records observations and quarantines l
   expect((await useTerminal(f,'get','/orders/'+third+'/payments')).body.data.payments).toHaveLength(0);
  }finally{guard.mockRestore();status.mockRestore();signature.mockRestore();}
 });
+
+test('manager line void updates unstarted kitchen ticket and preserves payment and original snapshot',async()=>{
+ const f=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Void fixture',unique_id:randomUUID()});
+ const a=await db.product.create({category_id:category.id,name:'Drink A',price:50000});
+ const b=await db.product.create({category_id:category.id,name:'Drink B',price:30000});
+ const body={idempotency_id:randomUUID(),customer_name:'Void guest',order_type:'takeaway',products:[{id:a.id,qty:1,addons:[]},{id:b.id,qty:1,addons:[]}]};
+ const q=await useTerminal(f,'post','/orders/quote').send(body);
+ expect((await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash})).status).toBe(201);
+ const path='/orders/'+body.idempotency_id;
+ expect((await useTerminal(f,'post',path+'/kitchen/confirm').send({revision:1})).status).toBe(201);
+ const pay=await useTerminal(f,'post',path+'/payments').send({idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'cash',tendered:20000});expect(pay.status).toBe(201);
+ expect((await auth(f,'put','/manager/pin',f.managerToken).send({pin:'456789',password})).status).toBe(200);
+ const list=await auth(f,'get','/void-candidates',f.managerToken);expect(list.body.data.orders.map(o=>o.id)).toContain(body.idempotency_id);
+ const detail=await auth(f,'get',path+'/voids',f.managerToken);expect(detail.body.data).toMatchObject({paid:20000,blocked:false,order:{revision:2,products:[{name:'Drink A',kitchen_status:'new'},{name:'Drink B',kitchen_status:'new'}]}});
+ const approval={idempotency_id:randomUUID(),kind:'line',line_index:1,revision:2,manager_pin:'456789',reason:'Customer changed order',confirmed:true};
+ const voidLine=(request,token=f.managerToken)=>auth(f,'post',path+'/voids',token).send(request);
+ expect((await voidLine(approval,f.token)).status).toBe(403);
+ const result=await voidLine(approval);expect(result.status).toBe(201);expect(result.body.data).toMatchObject({status:'pending',revision:3,previous_total:80000,total:50000,paid:20000,remaining:30000});
+ expect((await voidLine(approval)).status).toBe(200);
+ expect((await voidLine({...approval,reason:'Different reason'})).status).toBe(409);
+ const after=await useTerminal(f,'get',path+'/payments');expect(after.body.data.payments).toEqual(pay.body.data.payments);expect(after.body.data.remaining).toBe(30000);
+ const queue=(await useTerminal(f,'get','/kitchen/tickets')).body.data.tickets;expect(queue).toHaveLength(1);expect(queue[0]).toMatchObject({status:'new',snapshot:{products:[{name:'Drink A',qty:1}]}});expect(queue[0].notice).toContain('Drink B');
+ const [audit]=await db.sequelize.query('SELECT before_snapshot,after_snapshot FROM pos_order_voids WHERE id=:id',{replacements:{id:approval.idempotency_id},type:db.Sequelize.QueryTypes.SELECT});expect(audit.before_snapshot.products).toHaveLength(2);expect(audit.after_snapshot.products).toHaveLength(1);
+});
