@@ -63,7 +63,15 @@ module.exports=({tx,select,base,handle,id,clean,audit,staffIsActive})=>{
  }
  const detail=handle(async(req,res)=>{
   const target=req.query.refund_shift_id===undefined?null:id(req.query.refund_shift_id);
-  const result=await tx(req,async t=>{if(target)await destination(req,target,t);return summary(req,await order(req,id(req.params.id),t,target),t);});
+  const operation=req.query.operation_id===undefined?null:id(req.query.operation_id);
+  const result=await tx(req,async t=>{
+   const orderId=id(req.params.id);
+   if(target&&operation){
+    const [prior]=await select('SELECT id FROM pos_refund_operations WHERE merchant_id=:merchant AND order_id=:order AND shift_id=:target AND id=:operation AND manager_user_id=:actor',{...base(req),order:orderId,target,operation},t);
+    if(prior)return summary(req,await order(req,orderId,t,target,true),t);
+   }
+   return summary(req,await order(req,orderId,t,target),t);
+  });
   res.sendSuccess(result,'Refund detail');
  });
  const record=handle(async(req,res)=>{
