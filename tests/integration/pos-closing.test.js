@@ -43,6 +43,11 @@ async function openedFixture(){
  expect(opened.status).toBe(201);f.shift=opened.body.data;
  return f;
 }
+async function diningTable(f,label='Meja 01',active=true){
+ const table={id:randomUUID(),label};
+ await db.sequelize.query('INSERT INTO dining_tables(id,merchant_id,label,qr_token,active) VALUES(:id,:merchant,:label,:token,:active)',{replacements:{...table,merchant:f.merchant.id,token:randomUUID(),active}});
+ return table;
+}
 async function ledger(f,method,kind,amount){
  await db.sequelize.query('INSERT INTO pos_simulated_payment_entries(id,merchant_id,shift_id,method,kind,amount) VALUES (:id,:merchant,:shift,:method,:kind,:amount)',{replacements:{id:randomUUID(),merchant:f.merchant.id,shift:f.shift.id,method,kind,amount}});
 }
@@ -113,10 +118,14 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  const catalog=await useTerminal(f,'get','/catalog');expect(catalog.status).toBe(200);
  expect(catalog.body.data.products.map(p=>p.id)).toEqual([product.id]);
  expect((await useTerminal(other,'get','/catalog')).body.data.products).toEqual([]);
- const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture customer',order_type:'dine_in',products:[{id:product.id,qty:2,price:1,addons:[{id:addon.id,qty:2,price:1}]}]};
- expect((await useTerminal(other,'post','/orders').send({...body,idempotency_id:randomUUID()})).status).toBe(404);
+ const table=await diningTable(f),foreignTable=await diningTable(other),inactiveTable=await diningTable(f,'Meja inactive',false);
+ const tables=await useTerminal(f,'get','/tables');expect(tables.status).toBe(200);expect(tables.body.data.tables).toEqual([table]);
+ expect((await useTerminal(other,'get','/tables')).body.data.tables).toEqual([foreignTable]);
+ const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture customer',order_type:'dine_in',table_id:table.id,products:[{id:product.id,qty:2,price:1,addons:[{id:addon.id,qty:2,price:1}]}]};
+ expect((await useTerminal(other,'post','/orders').send({...body,idempotency_id:randomUUID(),table_id:foreignTable.id})).status).toBe(404);
+ for(const table_id of [undefined,foreignTable.id,inactiveTable.id])expect((await useTerminal(f,'post','/orders/quote').send({...body,table_id})).status).toBe(422);
  const quote=await useTerminal(f,'post','/orders/quote').send(body);expect(quote.status).toBe(200);
- expect(quote.body.data.snapshot.total).toBe(66000);
+ expect(quote.body.data.snapshot.total).toBe(66000);expect(quote.body.data.snapshot.table).toEqual(table);
  expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(409);
  body.quote_hash=quote.body.data.quote_hash;
  await product.update({price:26000});
@@ -124,17 +133,17 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
  await product.update({price:25000});
  const created=await useTerminal(f,'post','/orders').send(body);expect(created.status).toBe(201);
- expect(created.body.data).toMatchObject({id:orderId,shift_id:f.shift.id,status:'pending',revision:1,snapshot:{subtotal:60000,total_tax:6000,total:66000}});
+ expect(created.body.data).toMatchObject({id:orderId,shift_id:f.shift.id,status:'pending',revision:1,snapshot:{table,subtotal:60000,total_tax:6000,total:66000}});
  expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(200);
- expect((await useTerminal(f,'post','/orders').send({...body,order_type:'takeaway'})).status).toBe(409);
+ expect((await useTerminal(f,'post','/orders').send({...body,order_type:'takeaway',table_id:undefined})).status).toBe(409);
  expect((await useTerminal(other,'get','/orders/'+orderId)).status).toBe(404);
  const list=await useTerminal(f,'get','/orders');expect(list.body.data.orders.map(o=>o.id)).toEqual([orderId]);
  expect((await useTerminal(f,'post','/shifts/closing').send({actual:{...zero,cash:200000}})).status).toBe(409);
- const revised={...body,revision:1,order_type:'takeaway',products:[{id:product.id,qty:1,addons:[]}]};
+ const revised={...body,revision:1,order_type:'takeaway',table_id:undefined,products:[{id:product.id,qty:1,addons:[]}]};
  const updatedQuote=await useTerminal(f,'post','/orders/quote').send(revised);expect(updatedQuote.status).toBe(200);
  revised.quote_hash=updatedQuote.body.data.quote_hash;
  const edit=await useTerminal(f,'put','/orders/'+orderId).send(revised);expect(edit.status).toBe(200);
- expect(edit.body.data).toMatchObject({order_type:'takeaway',revision:2,snapshot:{total:27500}});
+ expect(edit.body.data).toMatchObject({order_type:'takeaway',revision:2,snapshot:{total:27500}});expect(edit.body.data.snapshot).not.toHaveProperty('table');
  expect((await useTerminal(f,'put','/orders/'+orderId).send(revised)).status).toBe(409);
  expect((await useTerminal(f,'post','/orders/'+orderId+'/cancel').send({revision:2})).status).toBe(422);
  const cancelled=await useTerminal(f,'post','/orders/'+orderId+'/cancel').send({revision:2,reason:'Fixture cancelled'});
@@ -150,7 +159,8 @@ test('manual QA split payment locks the order, records net receipts and reconcil
  const f=await openedFixture(),other=await openedFixture();
  const category=await db.category.create({merchant_id:f.merchant.id,name:'Coffee',unique_id:randomUUID()});
  const product=await db.product.create({category_id:category.id,name:'Fixture drink',price:100000});
- const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture payment',order_type:'dine_in',products:[{id:product.id,qty:1,addons:[]}]};
+ const table=await diningTable(f);
+ const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture payment',order_type:'dine_in',table_id:table.id,products:[{id:product.id,qty:1,addons:[]}]};
  const quoted=await useTerminal(f,'post','/orders/quote').send(body);
  expect(quoted.status).toBe(200);body.quote_hash=quoted.body.data.quote_hash;
  const created=await useTerminal(f,'post','/orders').send(body);expect(created.status).toBe(201);
@@ -181,7 +191,7 @@ test('manual QA split payment locks the order, records net receipts and reconcil
  const concurrent=await Promise.all([pay(cash),pay({...cash,idempotency_id:randomUUID()})]);
  expect(concurrent.map(r=>r.status).sort()).toEqual([201,409]);
  const final=concurrent.find(r=>r.status===201).body.data;
- expect(final).toMatchObject({total:100000,paid:100000,remaining:0,order:{status:'paid',revision:6}});
+ expect(final).toMatchObject({total:100000,paid:100000,remaining:0,order:{status:'paid',revision:6,snapshot:{table}}});
  expect(final.payments.find(p=>p.method==='cash')).toMatchObject({amount:'50000',tendered:'60000',change_amount:'10000',shift_id:f.shift.id});
  expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
  const actual={cash:250000,qris:20000,debit:10000,credit:10000,transfer:10000};
