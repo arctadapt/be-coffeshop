@@ -6,13 +6,14 @@ const money=require('../utils/cashierMoney');
 const {priceLines}=require('../utils/cashierOrder');
 const {pagination}=require('../utils/cashierPagination');
 const {fail}=require('../utils/posSecurity');
+const {normalizeTableSelection,resolveSelectedTable}=require('../utils/posTableSelection');
 const {METHODS,rupiah}=require('../utils/posFoundation');
 const fields='id,shift_id,service_shift_id,cashier_user_id,customer_name,order_type,status,revision,snapshot,cancelled_reason,paid_at,created_at,updated_at';
 function orderBody(body,clean){
  if(!body||typeof body!=='object'||Array.isArray(body))throw fail(422);
  const customer_name=clean(body.customer_name,100);
  if(customer_name.length<2||!['dine_in','takeaway'].includes(body.order_type))throw fail(422);
- return {customer_name,order_type:body.order_type,products:money.normalizeOrder(body.products)};
+ return {customer_name,order_type:body.order_type,...normalizeTableSelection(body),products:money.normalizeOrder(body.products)};
 }
 const digest=body=>createHash('sha256').update(JSON.stringify(body)).digest('hex');
 module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
@@ -81,9 +82,10 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   });res.sendSuccess(result.summary,'Manual QA payment recorded',result.created?201:200);
  });
  async function priced(body,req,t){
+  const table=await resolveSelectedTable(body,req.merchantId,select,t);
   const products=await priceLines(body.products,req.merchantId,t);
   const taxes=await db.tax.findAll({where:{merchant_id:req.merchantId,is_active:true,deletedAt:null},order:[['id','ASC']],transaction:t,lock:t.LOCK.UPDATE});
-  return {products,...money.orderTotals(products,taxes)};
+  return {products,...money.orderTotals(products,taxes),...(table?{table}:{})};
  }
  function quoteHash(req,current,body,snapshot){
   return digest({merchant_id:req.merchantId,shift_id:current.id,body,snapshot});
@@ -102,6 +104,14 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const [row]=await select('SELECT '+fields+' FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order FOR UPDATE',{...scope(req,current),order:orderId},t);
   if(!row)throw fail(404);return row;
  }
+ const tables=handle(async(req,res)=>{
+  const result=await tx(req,async t=>{
+   await active(req,t);
+   const {page,limit,offset}=pagination(req.query);
+   const rows=await select('SELECT id,label FROM dining_tables WHERE merchant_id=:merchant AND active=true ORDER BY label,id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t);
+   return {page,limit,tables:rows};
+  });res.sendSuccess(result,'Active POS dining tables');
+ });
  const catalog=handle(async(req,res)=>{
   const result=await tx(req,async t=>{
    await active(req,t);
@@ -161,5 +171,5 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return row;
   });res.sendSuccess(result,'POS draft cancelled');
  });
- return {catalog,list,detail,quote,create,update,cancel,paymentDetail,recordPayment};
+ return {tables,catalog,list,detail,quote,create,update,cancel,paymentDetail,recordPayment};
 };

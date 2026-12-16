@@ -6,7 +6,7 @@ function documents(order,payments,merchantName){
  if(order.status!=='paid'||!order.paid_at||!Array.isArray(order.snapshot?.products))throw fail(409);
  const total=rupiah(Number(order.snapshot.total));
  if(!total||payments.reduce((s,p)=>s+Number(p.amount),0)!==total)throw fail(409);
- const common={order_id:order.id,order_revision:order.revision,customer_name:order.customer_name,order_type:order.order_type,paid_at:order.paid_at,merchant_name:merchantName,mode:'qa'};
+ const common={order_id:order.id,order_revision:order.revision,customer_name:order.customer_name,order_type:order.order_type,...(order.snapshot.table?{table:order.snapshot.table}:{}),paid_at:order.paid_at,merchant_name:merchantName,mode:'qa'};
  const products=order.snapshot.products.map(p=>({name:p.name,qty:p.qty,price:p.price,subtotal:p.subtotal,addons:p.addons.map(a=>({name:a.name,qty:a.qty,price:a.price,subtotal:a.subtotal}))}));
  return {
   paid_receipt:{...common,products,subtotal:order.snapshot.subtotal,total_tax:order.snapshot.total_tax,total,payments:payments.map(p=>({method:p.method,mode:p.mode,amount:Number(p.amount),tendered:Number(p.tendered),change_amount:Number(p.change_amount)}))},
