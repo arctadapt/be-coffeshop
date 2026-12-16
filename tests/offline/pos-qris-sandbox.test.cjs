@@ -28,3 +28,17 @@ test('QR image URL is restricted to the exact sandbox transaction path',()=>{
  assert.equal(action('https://api.sandbox.midtrans.com/v2/qris/other/qr-code'),null);
  assert.equal(action('https://example.invalid'+path),null);
 });
+
+test('sandbox notification requires the matching signature and sandbox-only environment',()=>{
+ const {createHash}=require('node:crypto');
+ const env={NODE_ENV:'test',POS_FOUNDATION_ENABLED:'true',ALLOW_TEST_DATABASE_RESET:'yes',DB_HOST:'localhost',DB_NAME:'fixture',DB_NAME_TEST:'fixture_test',POS_PIN_PEPPER:'fixture-only-pepper-not-for-production',POS_QRIS_SANDBOX_ENABLED:'true',MIDTRANS_ENABLED:'true',MIDTRANS_ENV:'sandbox',POS_QRIS_SANDBOX_SERVER_KEY:'SB-Mid-server-fixture-not-a-real-key'};
+ const payload={order_id:remote.order_id,status_code:'200',gross_amount:remote.gross_amount};
+ const signature_key=createHash('sha512').update(payload.order_id+payload.status_code+payload.gross_amount+env.POS_QRIS_SANDBOX_SERVER_KEY).digest('hex');
+ const signed={...payload,signature_key};
+ assert.equal(gateway.verifyNotification(signed,env),true);
+ assert.equal(gateway.verifyNotification({...signed,gross_amount:'1.00'},env),false);
+ assert.equal(gateway.verifyNotification({...signed,status_code:'201'},env),false);
+ assert.equal(gateway.verifyNotification(signed,{...env,NODE_ENV:'production'}),false);
+ assert.equal(gateway.verifyNotification(signed,{...env,VERCEL:'1'}),false);
+ assert.equal(gateway.verifyNotification(signed,{...env,MIDTRANS_ENV:'production'}),false);
+});
