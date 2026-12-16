@@ -709,3 +709,31 @@ test('scheduled kitchen staff are scoped to granted kitchen actions and revocati
  expect((await k('post','/kitchen/tickets/'+ticket+'/status').send({revision:2,status:'ready'})).status).toBe(403);
  expect((await k('get','/kitchen/tickets')).status).toBe(403);
 });
+
+test('separated cashier policy restricts operations to own authenticated staff and terminal',async()=>{
+ const f=await fixture();
+ const subscription=await db.subscribe_exist.create({subscribe_id:f.plan.id,start_date:new Date(),end_date:new Date(Date.now()+86400000),order_id:'cashier-'+randomUUID(),payment_type:'test',transaction_status:'settlement',gross_amount:100});
+ await db.user_subscribe_exist.create({user_id:f.cashier.id,subscribe_exist_id:subscription.id});
+ const schedule=await db.master_shift.create({merchant_id:f.merchant.id,shift_name:'QA cashier',start_time:'00:00:00',end_time:'23:59:59',day:require('../../utils/date').getCurrentDay(),unique_id:randomUUID()});
+ await db.shift_schedule.create({user_id:f.cashier.id,shift_id:schedule.id,unique_join:randomUUID()});
+ const token=await f.tokenFor(f.cashier),staff=(method,path)=>auth(f,method,path,token);
+ expect((await staff('get','/cashier/access')).status).toBe(403);
+ expect((await auth(f,'put','/cashiers/'+f.cashier.id+'/pin').send({pin:'001234'})).status).toBe(200);
+ f.terminal=(await auth(f,'post','/terminals').send({label:'Dedicated QA cashier'})).body.data;
+ expect((await auth(f,'put','/manager/pin',f.managerToken).send({pin:'456789',password})).status).toBe(200);
+ const policy={staff_cashier_required:true,manager_pin:'456789',confirmed:true};
+ expect((await auth(f,'put','/access-policy',f.managerToken).send(policy)).status).toBe(200);
+ expect((await useTerminal(f,'post','/shifts/open').send({pin:'001234',opening_cash:200000})).status).toBe(403);
+ const terminal=(method,path)=>staff(method,path).set('x-pos-terminal-id',f.terminal.id).set('x-pos-terminal-credential',f.terminal.terminal_credential);
+ expect((await staff('get','/cashier/access')).body.data.role).toBe('cashier');
+ expect((await terminal('get','/cashier/terminal')).body.data.id).toBe(f.terminal.id);
+ const opened=await terminal('post','/shifts/open').send({pin:'001234',opening_cash:200000});expect(opened.status).toBe(201);const shiftId=opened.body.data.id;
+ expect(opened.body.data.cashier_user_id).toBe(f.cashier.id);
+ for(const path of ['/refund-candidates','/void-candidates','/shifts/recovery-candidates','/kitchen/staff','/terminals','/access-policy','/kitchen/tickets'])expect((await staff('get',path)).status).toBe(403);
+ expect((await auth(f,'put','/access-policy',f.managerToken).send({...policy,staff_cashier_required:false})).status).toBe(409);
+ expect((await terminal('get','/catalog')).status).toBe(200);
+ expect((await terminal('post','/shifts/closing').send({actual_cash:200000})).status).toBe(201);
+ expect((await terminal('post','/shifts/close').send({pin:'001234',revision:1,reasons:{}})).status).toBe(200);
+ expect((await terminal('get','/shifts/'+shiftId+'/payment-channels')).status).toBe(200);
+ expect((await staff('get','/shifts/'+shiftId+'/payment-channels')).status).toBe(422);
+});

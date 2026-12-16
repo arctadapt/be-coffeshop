@@ -6,6 +6,7 @@ const {findManagedUser,assertMerchant}=require('../utils/tenantScope');
 const {businessDate,rupiah,pinFormat,expectedClosing,reconcile,METHODS}=require('../utils/posFoundation');
 const bcrypt=require('bcryptjs');
 const {user}=require('../models');
+const {assertCashier}=require('./posCashierAccessController');
 const {fail,makePin,verifyPin,pinLookup,newTerminalCredential,verifyTerminal,makeManagerPin,verifyManagerPin}=require('../utils/posSecurity');
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const id=value=>{if(typeof value!=='string'||!uuid.test(value))throw fail(422);return value;};
@@ -16,6 +17,7 @@ const tx=async(req,fn)=>sequelize.transaction(async t=>{
   assertMerchant(req.user,req.merchantId);
   const [merchant]=await select('SELECT id FROM merchants WHERE id=:merchant AND "deletedAt" IS NULL FOR UPDATE',{merchant:req.merchantId},t);
   if(!merchant)throw fail(404);
+  if(req.posCashierRoute)await assertCashier(req,t,select,base,staffIsActive,req.posCashierRoute==='shared');
   return fn(t);
 });
 const base=req=>({merchant:req.merchantId,actor:req.user.id,session:id(req.sessionId)});
@@ -38,6 +40,7 @@ const shift=async(req,t,terminalId)=>{
   const [row]=await select(`SELECT ${shiftFields} FROM pos_shifts WHERE merchant_id=:merchant AND terminal_id=:terminal AND opened_by=:actor AND opened_session_id=:session AND status IN ${activeStatuses} FOR UPDATE`,{...base(req),terminal:terminalId},t);
   if(!row)throw fail(404);
   await staffIsActive(req,row.cashier_user_id,t);
+  if(req.user.role==='Store Staff'&&row.cashier_user_id!==req.user.id)throw fail(403);
   return row;
 };
 const listTerminals=handle(async(req,res)=>{
@@ -93,7 +96,7 @@ const openShift=handle(async(req,res)=>{
     const terminalId=await terminal(req,t);
     const args={...base(req),terminal:terminalId,lookup:pinLookup(req.merchantId,pin)};
     const [cashier]=await select('SELECT id,user_id,pin_hash FROM pos_cashiers WHERE merchant_id=:merchant AND pin_lookup_hash=:lookup AND active=true FOR UPDATE',args,t);
-    if(!cashier||!await verifyPin(req.merchantId,pin,cashier.pin_hash))throw fail(401);
+    if(!cashier||(req.user.role==='Store Staff'&&cashier.user_id!==req.user.id)||!await verifyPin(req.merchantId,pin,cashier.pin_hash))throw fail(401);
     await staffIsActive(req,cashier.user_id,t);
     const [kitchen]=await select('SELECT user_id FROM pos_kitchen_staff WHERE merchant_id=:merchant AND user_id=:user AND active=true',{...args,user:cashier.user_id},t);if(kitchen)throw fail(409);
     const [busy]=await select(`SELECT id FROM pos_shifts WHERE (terminal_id=:terminal OR cashier_user_id=:user) AND status IN ${activeStatuses}`,{...args,user:cashier.user_id},t);
@@ -322,6 +325,7 @@ const recoveryCandidates=handle(async(req,res)=>{
   const rows=await select(`SELECT s.id,s.status,s.business_date,s.opened_at,t.label AS terminal_label FROM pos_shifts s JOIN pos_terminals t ON t.id=s.terminal_id AND t.merchant_id=s.merchant_id WHERE s.merchant_id=:merchant AND s.status IN ${activeStatuses} AND s.opened_by<>:actor AND s.cashier_user_id<>:actor ORDER BY s.opened_at DESC,s.id LIMIT 100`,base(req));
   res.sendSuccess(rows,'Recovery candidates');
 });
+const cashierAccess=require('./posCashierAccessController')({tx,select,base,handle,audit,staffIsActive,terminal});
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit,staffIsActive});
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
@@ -330,7 +334,7 @@ const kitchen=require('./posKitchenController')({tx,terminal,shift,select,base,h
 const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const handover=require('./posHandoverController')({tx,terminal,shift,select,base,handle,id,audit});
 const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,handle,clean,audit});
-const paymentChannels=require('./posPaymentChannelsController')({tx,select,base,handle,id,clean,audit});
+const paymentChannels=require('./posPaymentChannelsController')({tx,select,base,handle,id,clean,audit,terminal});
 const shiftPaymentReview=require('./posShiftPaymentReviewController')({tx,terminal,shift,select,base,handle});
 const voidOps=require('./posVoidController')({tx,select,base,handle,id,clean,audit});
-module.exports={kitchenAccess,voidOps,shiftPaymentReview,closingChannels,paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+module.exports={cashierAccess,kitchenAccess,voidOps,shiftPaymentReview,closingChannels,paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};

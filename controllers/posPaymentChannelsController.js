@@ -4,7 +4,7 @@ const {fail}=require('../utils/posSecurity');
 const {pagination}=require('../utils/cashierPagination');
 const {METHODS}=require('../utils/posFoundation');
 const fields='id,method,provider,terminal_label,active';
-module.exports=({tx,select,base,handle,id,clean,audit})=>{
+module.exports=({tx,select,base,handle,id,clean,audit,terminal})=>{
  const list=handle(async(req,res)=>{
   const {page,limit,offset}=pagination(req.query);
   const result=await tx(req,async t=>({page,limit,channels:await select('SELECT '+fields+' FROM pos_payment_channels WHERE merchant_id=:merchant ORDER BY active DESC,method,provider,terminal_label,id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t)}));
@@ -30,9 +30,10 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
   const shift=id(req.params.shiftId);
   const result=await tx(req,async t=>{
    const args={...base(req),shift};
-   const [row]=await select("SELECT id,status FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift",args,t);
+   const [row]=await select("SELECT id,status,terminal_id,opened_by,opened_session_id,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift",args,t);
    if(!row)throw fail(404);
    if(!['closed','force_closed'].includes(row.status))throw fail(409);
+   if(req.user.role==='Store Staff'&&(row.opened_by!==req.user.id||row.cashier_user_id!==req.user.id||row.opened_session_id!==req.sessionId||row.terminal_id!==await terminal(req,t)))throw fail(404);
    const channels=await select(`WITH movements AS (
     SELECT p.method,p.channel_id,p.channel_snapshot,p.mode,p.amount AS received,0::bigint AS refunded FROM pos_payments p WHERE p.merchant_id=:merchant AND p.shift_id=:shift
     UNION ALL SELECT p.method,p.channel_id,p.channel_snapshot,p.mode,0::bigint,r.amount FROM pos_refunds r JOIN pos_payments p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id WHERE r.merchant_id=:merchant AND r.shift_id=:shift
