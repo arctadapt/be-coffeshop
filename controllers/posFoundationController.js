@@ -17,6 +17,9 @@ const tx=async(req,fn)=>sequelize.transaction(async t=>{
   assertMerchant(req.user,req.merchantId);
   const [merchant]=await select('SELECT id FROM merchants WHERE id=:merchant AND "deletedAt" IS NULL FOR UPDATE',{merchant:req.merchantId},t);
   if(!merchant)throw fail(404);
+  // Recheck the session inside the merchant transaction; logout/revocation must not race a POS write.
+  const [live]=await select('SELECT id FROM auth_sessions WHERE id=:session AND user_id=:actor AND expires_at>now() FOR SHARE',base(req),t);
+  if(!live)throw fail(401);
   if(req.posCashierRoute)await assertCashier(req,t,select,base,staffIsActive,req.posCashierRoute==='shared');
   return fn(t);
 });
@@ -326,6 +329,7 @@ const recoveryCandidates=handle(async(req,res)=>{
   res.sendSuccess(rows,'Recovery candidates');
 });
 const cashierAccess=require('./posCashierAccessController')({tx,select,base,handle,audit,staffIsActive,terminal});
+const sessionRecovery=require('./posSessionRecoveryController')({tx,select,exec,base,handle,id,clean,audit,terminal,staffIsActive});
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit,staffIsActive});
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
@@ -337,4 +341,4 @@ const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,h
 const paymentChannels=require('./posPaymentChannelsController')({tx,select,base,handle,id,clean,audit,terminal});
 const shiftPaymentReview=require('./posShiftPaymentReviewController')({tx,terminal,shift,select,base,handle});
 const voidOps=require('./posVoidController')({tx,select,base,handle,id,clean,audit});
-module.exports={cashierAccess,kitchenAccess,voidOps,shiftPaymentReview,closingChannels,paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+module.exports={sessionRecovery,cashierAccess,kitchenAccess,voidOps,shiftPaymentReview,closingChannels,paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};

@@ -20,6 +20,8 @@ module.exports=express=>{
   router.post('/kitchen/tickets/:id/acknowledge-correction',pos.kitchen.acknowledge);
   router.get('/cashier/access',authorize(['Store Staff']),pos.cashierAccess.me);
   router.get('/cashier/terminal',authorize(['Store Staff']),pos.cashierAccess.guard(),pos.cashierAccess.verify);
+  router.get('/cashier/session-recovery',authorize(['Store Staff']),pos.cashierAccess.guard(),pos.sessionRecovery.status);
+  router.post('/cashier/session-recovery',authorize(['Store Staff']),pos.cashierAccess.guard(),pinSession,pinBranch,pos.sessionRecovery.request);
   router.post('/shifts/open',pos.cashierAccess.guard(),pinSession,pinBranch,pos.openShift);
   router.get('/shifts/current',pos.cashierAccess.guard(),pos.currentShift);
   router.post('/cash-movements',pos.cashierAccess.guard(),pos.cashMovement);
@@ -59,6 +61,8 @@ module.exports=express=>{
   router.get('/handovers',pos.cashierAccess.guard(),pos.handover.list);
   router.post('/handovers/:id/claim',pos.cashierAccess.guard(),pos.handover.claim);
   router.use(authorize(roles));
+  router.get('/session-recovery-requests',pos.sessionRecovery.list);
+  router.post('/session-recovery-requests/:id/approve',pinSession,pinBranch,pos.sessionRecovery.approve);
   router.get('/access-policy',pos.cashierAccess.policy);
   router.put('/access-policy',pinSession,pinBranch,pos.cashierAccess.change);
   router.get('/kitchen/staff',pos.kitchenAccess.list);

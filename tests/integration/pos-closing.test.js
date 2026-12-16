@@ -743,3 +743,34 @@ test('separated cashier policy restricts operations to own authenticated staff a
  expect((await terminal('get','/shifts/'+shiftId+'/payment-channels')).status).toBe(200);
  expect((await staff('get','/shifts/'+shiftId+'/payment-channels')).status).toBe(422);
 });
+
+test('dedicated cashier session recovery requires own terminal PIN and independent manager, revokes prior session',async()=>{
+ const f=await fixture();
+ const subscription=await db.subscribe_exist.create({subscribe_id:f.plan.id,start_date:new Date(),end_date:new Date(Date.now()+86400000),order_id:'recovery-'+randomUUID(),payment_type:'test',transaction_status:'settlement',gross_amount:100});
+ await db.user_subscribe_exist.create({user_id:f.cashier.id,subscribe_exist_id:subscription.id});
+ const schedule=await db.master_shift.create({merchant_id:f.merchant.id,shift_name:'QA recovery',start_time:'00:00:00',end_time:'23:59:59',day:require('../../utils/date').getCurrentDay(),unique_id:randomUUID()});
+ await db.shift_schedule.create({user_id:f.cashier.id,shift_id:schedule.id,unique_join:randomUUID()});
+ expect((await auth(f,'put','/cashiers/'+f.cashier.id+'/pin').send({pin:'001234'})).status).toBe(200);
+ f.terminal=(await auth(f,'post','/terminals').send({label:'Recovery terminal'})).body.data;
+ const old=await f.tokenFor(f.cashier),fresh=await f.tokenFor(f.cashier);
+ const terminal=(token,method,path)=>auth(f,method,path,token).set('x-pos-terminal-id',f.terminal.id).set('x-pos-terminal-credential',f.terminal.terminal_credential);
+ const opened=await terminal(old,'post','/shifts/open').send({pin:'001234',opening_cash:200000});expect(opened.status).toBe(201);const shiftId=opened.body.data.id;
+ expect((await terminal(old,'post','/shifts/closing').send({actual_cash:200000})).status).toBe(201);
+ const frozen=(await terminal(old,'get','/shifts/closing')).body.data;
+ expect((await terminal(fresh,'get','/shifts/current')).status).toBe(404);
+ expect((await terminal(fresh,'get','/cashier/session-recovery')).body.data).toMatchObject({shift_id:shiftId,shift_status:'closing',request:null});
+ expect((await terminal(fresh,'post','/cashier/session-recovery').send({pin:'111111',confirmed:true})).status).toBe(401);
+ const recovery=await terminal(fresh,'post','/cashier/session-recovery').send({pin:'001234',confirmed:true});expect(recovery.status).toBe(201);
+ const reqId=recovery.body.data.id;
+ expect((await terminal(fresh,'post','/cashier/session-recovery').send({pin:'001234',confirmed:true})).body.data.id).toBe(reqId);
+ expect((await auth(f,'put','/manager/pin',f.managerToken).send({pin:'456789',password})).status).toBe(200);
+ const approvePath='/session-recovery-requests/'+reqId+'/approve',approval={manager_pin:'456789',reason:'Cashier reauthenticated on same terminal',confirmed:true};
+ expect((await auth(f,'post',approvePath,fresh).send(approval)).status).toBe(403);
+ expect((await auth(f,'get','/session-recovery-requests',f.managerToken)).body.data.requests.map(r=>r.id)).toContain(reqId);
+ expect((await auth(f,'post',approvePath,f.managerToken).send(approval)).status).toBe(200);
+ expect((await terminal(old,'get','/shifts/current')).status).toBe(401);
+ expect((await terminal(fresh,'get','/shifts/current')).body.data.id).toBe(shiftId);
+ expect((await terminal(fresh,'get','/shifts/closing')).body.data).toEqual(frozen);
+ expect((await terminal(fresh,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}})).status).toBe(200);
+ const [event]=await db.sequelize.query("SELECT count(*)::int AS count FROM pos_audit_events WHERE merchant_id=:merchant AND event_type='shift.session_recovery_approved'",{replacements:{merchant:f.merchant.id},type:db.Sequelize.QueryTypes.SELECT});expect(event.count).toBe(1);
+});
