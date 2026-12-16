@@ -631,3 +631,29 @@ test('prepared quantity correction requires kitchen acknowledgement and exact re
  expect((await useTerminal(f,'post',kPath+'/status').send({revision:4,status:'ready'})).status).toBe(200);
  const closing=await useTerminal(f,'post','/shifts/closing').send({actual_cash:200000});expect(closing.status).toBe(201);expect(closing.body.data).toMatchObject({expected:{cash:200000,qris:30000},canFinalize:true,noncash_settlement_verified:false});
 });
+
+test('later-shift refund preserves closed snapshot and attributes cash and channel refund to receiving shift',async()=>{
+ const f=await refundableFixture();
+ const oldId=f.shift.id;
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual_cash:240000})).status).toBe(201);
+ expect((await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}})).status).toBe(200);
+ const snapshotPath='/shifts/'+oldId+'/closing-snapshot';
+ const before=(await useTerminal(f,'get',snapshotPath)).body.data;
+ const originalReport=(await auth(f,'get','/shifts/'+oldId+'/payment-channels',f.managerToken)).body.data;
+ const opened=await useTerminal(f,'post','/shifts/open').send({pin:'001234',opening_cash:200000});expect(opened.status).toBe(201);const target=opened.body.data.id;
+ const targets=await auth(f,'get','/refund-shifts',f.managerToken);expect(targets.body.data.shifts.map(s=>s.id)).toContain(target);
+ const candidates=await auth(f,'get','/refund-candidates?refund_shift_id='+target,f.managerToken);expect(candidates.body.data.orders.map(o=>o.id)).toContain(f.orderId);
+ const cash=f.payments.find(p=>p.method==='cash'),qris=f.payments.find(p=>p.method==='qris');
+ const path='/orders/'+f.orderId+'/refunds';
+ const body={idempotency_id:randomUUID(),kind:'refund',revision:3,manager_pin:'456789',reason:'Later return QA',mode:'manual_qa',confirmed:true,refund_shift_id:target,entries:[{payment_id:cash.id,amount:10000},{payment_id:qris.id,amount:15000,reference:'later-'+randomUUID()}]};
+ const record=()=>auth(f,'post',path,f.managerToken).send(body);
+ const applied=await record();expect(applied.status).toBe(201);expect(applied.body.data).toMatchObject({paid:100000,refunded:25000,refundable:75000});
+ expect(applied.body.data.refunds.every(r=>r.refund_shift_id===target)).toBe(true);
+ expect((await record()).status).toBe(200);
+ expect((await useTerminal(f,'get',snapshotPath)).body.data).toEqual(before);
+ expect((await auth(f,'get','/shifts/'+oldId+'/payment-channels',f.managerToken)).body.data).toEqual(originalReport);
+ const review=await useTerminal(f,'get','/shifts/payment-review');expect(review.body.data.summary).toMatchObject({received:'0',refunded:'25000',net:'-25000'});
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual_cash:190000})).body.data).toMatchObject({expected:{cash:190000,qris:-15000},canFinalize:true});
+ expect((await useTerminal(f,'post','/shifts/close').send({pin:'001234',revision:1,reasons:{}})).status).toBe(200);
+ const report=await auth(f,'get','/shifts/'+target+'/payment-channels',f.managerToken);expect(report.body.data.channels).toEqual(expect.arrayContaining([expect.objectContaining({method:'qris',received:'0',refunded:'15000',net:'-15000'})]));
+});

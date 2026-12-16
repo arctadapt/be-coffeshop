@@ -44,6 +44,7 @@ module.exports=express=>{
   router.get('/void-candidates',pos.voidOps.list);
   router.get('/orders/:id/voids',pos.voidOps.detail);
   router.post('/orders/:id/voids',pinSession,pinBranch,pos.voidOps.record);
+  router.get('/refund-shifts',pos.refundOps.targets);
   router.get('/refund-candidates',pos.refundOps.list);
   router.get('/orders/:id/refunds',pos.refundOps.detail);
   router.post('/orders/:id/refunds',pinSession,pinBranch,pos.refundOps.record);

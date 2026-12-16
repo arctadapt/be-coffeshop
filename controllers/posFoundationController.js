@@ -321,7 +321,7 @@ const recoveryCandidates=handle(async(req,res)=>{
   res.sendSuccess(rows,'Recovery candidates');
 });
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
-const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit});
+const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit,staffIsActive});
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
 const kitchen=require('./posKitchenController')({tx,terminal,shift,select,base,handle,id,audit});
 const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});

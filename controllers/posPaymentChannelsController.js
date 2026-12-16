@@ -33,12 +33,11 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
    const [row]=await select("SELECT id,status FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift",args,t);
    if(!row)throw fail(404);
    if(!['closed','force_closed'].includes(row.status))throw fail(409);
-   const channels=await select(`SELECT p.method,p.channel_id,p.channel_snapshot,p.mode,
-    SUM(p.amount)::text AS received,SUM(COALESCE(r.amount,0))::text AS refunded,
-    (SUM(p.amount)-SUM(COALESCE(r.amount,0)))::text AS net
-    FROM pos_payments p LEFT JOIN LATERAL (SELECT SUM(amount) AS amount FROM pos_refunds WHERE merchant_id=p.merchant_id AND payment_id=p.id) r ON true
-    WHERE p.merchant_id=:merchant AND p.shift_id=:shift GROUP BY p.method,p.channel_id,p.channel_snapshot,p.mode
-    ORDER BY p.method,p.channel_id NULLS FIRST,p.mode`,args,t);
+   const channels=await select(`WITH movements AS (
+    SELECT p.method,p.channel_id,p.channel_snapshot,p.mode,p.amount AS received,0::bigint AS refunded FROM pos_payments p WHERE p.merchant_id=:merchant AND p.shift_id=:shift
+    UNION ALL SELECT p.method,p.channel_id,p.channel_snapshot,p.mode,0::bigint,r.amount FROM pos_refunds r JOIN pos_payments p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id WHERE r.merchant_id=:merchant AND r.shift_id=:shift
+    ) SELECT method,channel_id,channel_snapshot,mode,SUM(received)::text AS received,SUM(refunded)::text AS refunded,(SUM(received)-SUM(refunded))::text AS net
+    FROM movements GROUP BY method,channel_id,channel_snapshot,mode ORDER BY method,channel_id NULLS FIRST,mode`,args,t);
    return {shift_id:shift,channels};
   });res.sendSuccess(result,'Closed shift channel report');
  });
