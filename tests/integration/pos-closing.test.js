@@ -546,6 +546,8 @@ test('canonical QRIS status credits once, records observations and quarantines l
   const replay=await auth(f,'post',resolvePath,f.managerToken).send(approval);expect(replay.status).toBe(200);expect(replay.body.data.payment_id).toBe(accepted.body.data.payment_id);
   const final=await useTerminal(f,'get','/orders/'+second+'/payments');expect(final.body.data.payments).toHaveLength(1);expect(final.body.data.paid).toBe(50000);
   const [resolved]=await db.sequelize.query('SELECT count(*)::int AS count FROM pos_gateway_resolutions WHERE merchant_id=:merchant AND attempt_id=:attempt',{replacements:{merchant:f.merchant.id,attempt:b.id},type:db.Sequelize.QueryTypes.SELECT});expect(resolved.count).toBe(1);
+  // Separate case, outside the preceding approval scenario's PIN rate-limit window.
+  await db.sequelize.query('TRUNCATE TABLE request_rate_limits');
   const third=await order(),z=await reserve(third),zPath='/orders/'+third+'/qris/'+z.id+'/reconcile';
   status.mockResolvedValue({remote:{...z.remote,transaction_status:'expire',status_code:'202'},state:'failed'});
   expect((await useTerminal(f,'post',zPath)).status).toBe(200);
