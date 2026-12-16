@@ -466,3 +466,22 @@ test('manual payment channel validates merchant, method, active state and preser
  expect((await pay(request)).status).toBe(200);
  expect((await pay({...request,idempotency_id:randomUUID(),revision:2,reference:'new-'+randomUUID()})).status).toBe(422);
 });
+
+test('channel blind closing requires complete declaration and catches offsetting discrepancies',async()=>{
+ const f=await openedFixture();
+ const a=await auth(f,'post','/payment-channels').send({method:'qris',provider:'Bank A',terminal_label:'EDC 01'});
+ const b=await auth(f,'post','/payment-channels').send({method:'qris',provider:'Bank B',terminal_label:'EDC 02'});
+ expect(a.status).toBe(201);expect(b.status).toBe(201);
+ const fields=await useTerminal(f,'get','/shifts/closing/channels');expect(fields.status).toBe(200);
+ expect(fields.body.data.channels.every(c=>!Object.hasOwn(c,'expected'))).toBe(true);
+ const actual={cash:Number(f.shift.opening_cash),qris:0,debit:0,credit:0,transfer:0};
+ const counts=Object.fromEntries(fields.body.data.channels.map(c=>[c.key,0]));
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual})).status).toBe(422);
+ const bad={...counts,[a.body.data.id]:1000};
+ expect((await useTerminal(f,'post','/shifts/closing').send({actual,actual_channels:bad})).status).toBe(422);
+ const offset={...bad,[b.body.data.id]:-1000};
+ const c=await useTerminal(f,'post','/shifts/closing').send({actual,actual_channels:offset});
+ expect(c.status).toBe(201);expect(c.body.data.channels.filter(x=>x.missing_reason)).toHaveLength(2);expect(c.body.data.canFinalize).toBe(false);
+ const revised=await useTerminal(f,'post','/shifts/closing/revise').send({actual,actual_channels:counts,reason:'Recount'});
+ expect(revised.status).toBe(200);expect(revised.body.data.revision).toBe(2);expect(revised.body.data.channels.every(x=>x.difference===0)).toBe(true);
+});

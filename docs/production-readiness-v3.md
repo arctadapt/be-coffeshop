@@ -32,3 +32,6 @@ Explicit confirmation of a cashier draft creates a durable initial ticket, indep
 
 ## Phase 04A — Payment channel attribution (QA)
 Configure merchant-specific manual QRIS/debit/credit/transfer channels by provider and terminal label. Require a matching active channel for methods with configured active channels; preserve immutable channel snapshot on receipts and payment history. Legacy and sandbox payments remain unclassified. Report received/refunded/net amounts by channel only after shift closure, preserving blind closing. Channel-level actual declaration, verified EDC or gateway settlement, independent barista permissions and production migration remain outstanding.
+
+## Phase 04B — Channel blind closing (QA)
+Freeze channel expectations with the method ledger; include historical/inactive channel definitions and unclassified buckets. Require complete signed non-cash actual counts and exact agreement with method totals. Channel discrepancies cannot cancel each other without individual reasons. Declaration revisions retain counts, final closing retains channel comparison. Metadata-only fields for normal closing and eligible independent manager recovery. Existing frozen legacy shifts remain compatible. No physical terminal reconciliation or settlement integration.

@@ -131,6 +131,7 @@ const cashMovement=handle(async(req,res)=>{
   res.sendSuccess(result.item,'Cash movement recorded',result.created?201:200);
 });
 // Closing isolates old synthetic fixtures from the shift-attributed manual QA payment ledger.
+const {channelExpected,validateChannelActual,compareChannels}=require('../utils/posChannelClosing');
 const zero=()=>Object.fromEntries(METHODS.map(method=>[method,0]));
 function actualValues(input){return reconcile(zero(),input).actual;}
 async function computeClosing(req,current,t){
@@ -150,25 +151,28 @@ async function computeClosing(req,current,t){
   const movement={in:0,out:0};
   for(const row of cash)movement[row.direction]=rupiah(Number(row.total));
   const inputs={openingCash:rupiah(Number(current.opening_cash)),received,refunded,cashIn:movement.in,cashOut:movement.out};
-  return {mode:attributed.length?'manual_qa':'simulation',inputs,expected:expectedClosing(inputs)};
+  const expected=expectedClosing(inputs);
+  return {mode:attributed.length?'manual_qa':'simulation',inputs,expected,channels:await channelExpected(select,args,expected,t)};
 }
 async function snapshot(req,current,t){
   const [row]=await select('SELECT closing_expected FROM pos_shifts WHERE id=:shift AND merchant_id=:merchant FOR UPDATE',{...base(req),shift:current.id},t);
   return row.closing_expected;
 }
 async function latestDeclaration(req,current,t){
-  const [row]=await select('SELECT revision,actual,declared_at FROM pos_closing_declarations WHERE merchant_id=:merchant AND shift_id=:shift ORDER BY revision DESC LIMIT 1',{...base(req),shift:current.id},t);
+  const [row]=await select('SELECT revision,actual,actual_channels,declared_at FROM pos_closing_declarations WHERE merchant_id=:merchant AND shift_id=:shift ORDER BY revision DESC LIMIT 1',{...base(req),shift:current.id},t);
   return row;
 }
 async function declare(req,current,actual,reason,t,actor=current.cashier_user_id){
+  const frozen=await snapshot(req,current,t);
+  const actualChannels=validateChannelActual(frozen?.channels,req.body?.actual_channels,actual);
   const prior=await latestDeclaration(req,current,t);
   const revision=(prior?.revision||0)+1;
   if(prior&&!reason)throw fail(422);
-  const [row]=await select('INSERT INTO pos_closing_declarations (id,merchant_id,shift_id,actor_id,revision,actual,reason) VALUES (:id,:merchant,:shift,:declarer,:revision,CAST(:actual AS jsonb),:reason) RETURNING revision,actual,declared_at',{...base(req),id:randomUUID(),shift:current.id,declarer:actor,revision,actual:JSON.stringify(actual),reason:reason||null},t);
+  const [row]=await select('INSERT INTO pos_closing_declarations (id,merchant_id,shift_id,actor_id,revision,actual,actual_channels,reason) VALUES (:id,:merchant,:shift,:declarer,:revision,CAST(:actual AS jsonb),CAST(:actualChannels AS jsonb),:reason) RETURNING revision,actual,actual_channels,declared_at',{...base(req),id:randomUUID(),shift:current.id,declarer:actor,revision,actual:JSON.stringify(actual),actualChannels:actualChannels?JSON.stringify(actualChannels):null,reason:reason||null},t);
   await audit(req,'closing.declared',{revision,declarer_id:actor,reason:reason||null},t,current.id);
   return row;
 }
-function comparison(frozen,declaration,reasons){return {mode:frozen.mode,revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...reconcile(frozen.expected,declaration.actual,reasons)};}
+function comparison(frozen,declaration,reasons,channelReasons){const channels=compareChannels(frozen.channels,declaration.actual_channels,channelReasons);const result=reconcile(frozen.expected,declaration.actual,reasons);return {mode:frozen.mode,revision:declaration.revision,declared_at:declaration.declared_at,components:frozen.inputs,...result,channels,canFinalize:result.canFinalize&&!channels.some(c=>c.missing_reason)};}
 async function freeze(req,current,t){
   const [openPrint]=await select("SELECT id FROM pos_print_attempts WHERE merchant_id=:merchant AND shift_id=:shift AND status='started' LIMIT 1",{...base(req),shift:current.id},t);
   if(openPrint)throw fail(409);
@@ -182,6 +186,15 @@ async function freeze(req,current,t){
   await exec("UPDATE pos_shifts SET status='closing',closing_expected=CAST(:frozen AS jsonb),closing_started_at=now() WHERE merchant_id=:merchant AND id=:shift",{...base(req),shift:current.id,frozen:JSON.stringify(value)},t);
   return value;
 }
+const closingChannels=handle(async(req,res)=>{
+ const result=await tx(req,async t=>{let current;
+  if(req.params.shiftId){const [row]=await select(`SELECT ${shiftFields},opened_by FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift AND status IN ${activeStatuses}`,{...base(req),shift:id(req.params.shiftId)},t);if(!row)throw fail(404);if(row.opened_by===req.user.id||row.cashier_user_id===req.user.id)throw fail(403);current=row;}
+  else{current=await shift(req,t,await terminal(req,t));if(!['active','closing'].includes(current.status))throw fail(409);}
+  const frozen=await snapshot(req,current,t);
+  const rows=frozen?frozen.channels||[]:await channelExpected(select,{...base(req),shift:current.id},zero(),t);
+  return {channels:rows.map(({key,method,provider,terminal_label})=>({key,method,provider,terminal_label}))};
+ });res.sendSuccess(result,'Blind closing channel fields');
+});
 const beginClosing=handle(async(req,res)=>{
   const actual=actualValues(req.body?.actual);
   const result=await tx(req,async t=>{
@@ -220,7 +233,7 @@ const closingDetail=handle(async(req,res)=>{
   res.sendSuccess(result,'Closing comparison');
 });
 async function finalize(req,current,frozen,declaration,reasons,t,status,recoveryReason=null){
-  const summary=comparison(frozen,declaration,reasons);
+  const summary=comparison(frozen,declaration,reasons,req.body?.channel_reasons);
   if(!summary.canFinalize)throw fail(422);
   const final={...summary,shift_id:current.id,business_date:current.business_date,finalized_by:req.user.id,recovery_reason:recoveryReason,handover:'not_integrated'};
   const [row]=await select(`UPDATE pos_shifts SET status=:status,closed_at=now(),closing_snapshot=CAST(:summary AS jsonb) WHERE merchant_id=:merchant AND id=:shift AND status IN ('closing','needs_review') RETURNING id,status,closed_at,closing_snapshot`,{...base(req),shift:current.id,status,summary:JSON.stringify(final)},t);
@@ -307,4 +320,4 @@ const printing=require('./posPrintController')({tx,terminal,shift,select,base,ha
 const handover=require('./posHandoverController')({tx,terminal,shift,select,base,handle,id,audit});
 const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,handle,clean,audit});
 const paymentChannels=require('./posPaymentChannelsController')({tx,select,base,handle,id,clean,audit});
-module.exports={paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+module.exports={closingChannels,paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
