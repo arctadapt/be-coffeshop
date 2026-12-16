@@ -119,8 +119,8 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  expect(catalog.body.data.products.map(p=>p.id)).toEqual([product.id]);
  expect((await useTerminal(other,'get','/catalog')).body.data.products).toEqual([]);
  const table=await diningTable(f),foreignTable=await diningTable(other),inactiveTable=await diningTable(f,'Meja inactive',false);
- const tables=await useTerminal(f,'get','/tables');expect(tables.status).toBe(200);expect(tables.body.data.tables).toEqual([{...table,occupied:false}]);
- expect((await useTerminal(other,'get','/tables')).body.data.tables).toEqual([{...foreignTable,occupied:false}]);
+ const tables=await useTerminal(f,'get','/tables');expect(tables.status).toBe(200);expect(tables.body.data.tables).toEqual([{...table,occupied:false,open_bill:false,occupancy_revision:0}]);
+ expect((await useTerminal(other,'get','/tables')).body.data.tables).toEqual([{...foreignTable,occupied:false,open_bill:false,occupancy_revision:0}]);
  const orderId=randomUUID(),body={idempotency_id:orderId,customer_name:'Fixture customer',order_type:'dine_in',table_id:table.id,products:[{id:product.id,qty:2,price:1,addons:[{id:addon.id,qty:2,price:1}]}]};
  expect((await useTerminal(other,'post','/orders').send({...body,idempotency_id:randomUUID(),table_id:foreignTable.id})).status).toBe(404);
  for(const table_id of [undefined,foreignTable.id,inactiveTable.id])expect((await useTerminal(f,'post','/orders/quote').send({...body,table_id})).status).toBe(422);
@@ -138,7 +138,8 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  expect((await useTerminal(f,'post','/orders').send({...body,order_type:'takeaway',table_id:undefined})).status).toBe(409);
  expect((await useTerminal(other,'get','/orders/'+orderId)).status).toBe(404);
  const list=await useTerminal(f,'get','/orders');expect(list.body.data.orders.map(o=>o.id)).toEqual([orderId]);
- expect((await useTerminal(f,'get','/tables')).body.data.tables).toEqual([{...table,occupied:true}]);
+ expect((await useTerminal(f,'get','/tables')).body.data.tables).toEqual([{...table,occupied:true,open_bill:true,occupancy_revision:1}]);
+ expect((await useTerminal(f,'post','/tables/'+table.id+'/release').send({revision:1})).status).toBe(409);
  const duplicateId=randomUUID(),duplicateBody={...body,idempotency_id:duplicateId};
  const duplicateQuote=await useTerminal(f,'post','/orders/quote').send(duplicateBody);expect(duplicateQuote.status).toBe(200);
  expect((await useTerminal(f,'post','/orders').send({...duplicateBody,quote_hash:duplicateQuote.body.data.quote_hash})).status).toBe(409);
@@ -202,6 +203,12 @@ test('manual QA split payment locks the order, records net receipts and reconcil
  expect(final).toMatchObject({total:100000,paid:100000,remaining:0,order:{status:'paid',revision:6,snapshot:{table}}});
  expect(final.payments.find(p=>p.method==='cash')).toMatchObject({amount:'50000',tendered:'60000',change_amount:'10000',shift_id:f.shift.id});
  expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
+ const occupiedTable=(await useTerminal(f,'get','/tables')).body.data.tables[0];
+ expect(occupiedTable).toMatchObject({id:table.id,occupied:true,open_bill:false});
+ expect((await useTerminal(other,'post','/tables/'+table.id+'/release').send({revision:occupiedTable.occupancy_revision})).status).toBe(404);
+ expect((await useTerminal(f,'post','/tables/'+table.id+'/release').send({revision:0})).status).toBe(409);
+ const released=await useTerminal(f,'post','/tables/'+table.id+'/release').send({revision:occupiedTable.occupancy_revision});
+ expect(released.status).toBe(200);expect(released.body.data).toMatchObject({id:table.id,occupied:false,open_bill:false});
  const actual={cash:250000,qris:20000,debit:10000,credit:10000,transfer:10000};
  const declaration=await useTerminal(f,'post','/shifts/closing').send({actual});
  expect(declaration.status).toBe(201);expect(declaration.body.data).toMatchObject({mode:'manual_qa',expected:actual,actual,differences:zero});

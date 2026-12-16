@@ -20,3 +20,6 @@ Source: Coffee Shop: Alur dan Aturan Production, 16 December 2026.
 10 Full release acceptance including gateway failure/expiry/replay, kitchen reconnect, reconciliation, security, staff trial.
 
 No changes to live database or activation of QA flags in hosted environments. Payment providers and tax settings require merchant configuration before live release.
+
+## Phase 02A — Table occupancy
+Persist occupancy independently of bill payment; manually release only when no active bill remains. Release uses an occupancy revision and merchant lock, with audit attribution. Existing pending bills are backfilled; physical occupancy of historical paid bills cannot be inferred and must be reconciled before rollout. Move/merge and kitchen notifications remain subsequent work.

@@ -110,11 +110,33 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const [occupied]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND status='pending' AND snapshot->'table'->>'id'=:table AND id<>:order LIMIT 1",{...base(req),table:body.table_id,order},t);
   if(occupied)throw fail(409);
  }
+ // Physical occupancy is independent of the payment ledger.
+ async function markOccupied(req,table,t){
+  if(!table)return;
+  const [row]=await select('UPDATE dining_tables SET occupied_at=COALESCE(occupied_at,now()),occupancy_revision=occupancy_revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:table AND active=true RETURNING id',{...base(req),table:table.id},t);
+  if(!row)throw fail(409);
+ }
+ const releaseTable=handle(async(req,res)=>{
+  const table=id(req.params.id),revision=req.body?.revision;
+  if(!Number.isSafeInteger(revision)||revision<0)throw fail(422);
+  const result=await tx(req,async t=>{
+   const current=await active(req,t);
+   const [row]=await select('SELECT id,label,occupied_at,occupancy_revision FROM dining_tables WHERE merchant_id=:merchant AND id=:table AND active=true FOR UPDATE',{...base(req),table},t);
+   if(!row)throw fail(404);
+   if(row.occupancy_revision!==revision)throw fail(409);
+   const [bill]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND status='pending' AND snapshot->'table'->>'id'=:table LIMIT 1",{...base(req),table},t);
+   if(bill)throw fail(409);
+   if(!row.occupied_at)return {id:row.id,label:row.label,occupied:false,open_bill:false,occupancy_revision:revision};
+   const [updated]=await select('UPDATE dining_tables SET occupied_at=NULL,occupancy_revision=occupancy_revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:table RETURNING id,label,occupancy_revision',{...base(req),table},t);
+   await audit(req,'table.released',{table_id:table,previous_revision:revision,occupancy_revision:updated.occupancy_revision,cashier_user_id:current.cashier_user_id},t,current.id);
+   return {...updated,occupied:false,open_bill:false};
+  });res.sendSuccess(result,'Table released');
+ });
  const tables=handle(async(req,res)=>{
   const result=await tx(req,async t=>{
    await active(req,t);
    const {page,limit,offset}=pagination(req.query);
-   const rows=await select('SELECT d.id,d.label,EXISTS(SELECT 1 FROM pos_order_drafts o WHERE o.merchant_id=d.merchant_id AND o.status=\'pending\' AND o.snapshot->\'table\'->>\'id\'=d.id::text) AS occupied FROM dining_tables d WHERE d.merchant_id=:merchant AND d.active=true ORDER BY d.label,d.id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t);
+   const rows=await select('SELECT d.id,d.label,(d.occupied_at IS NOT NULL) AS occupied,d.occupancy_revision,EXISTS(SELECT 1 FROM pos_order_drafts o WHERE o.merchant_id=d.merchant_id AND o.status=\'pending\' AND o.snapshot->\'table\'->>\'id\'=d.id::text) AS open_bill FROM dining_tables d WHERE d.merchant_id=:merchant AND d.active=true ORDER BY d.label,d.id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t);
    return {page,limit,tables:rows};
   });res.sendSuccess(result,'Active POS dining tables');
  });
@@ -148,6 +170,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    await assertTableFree(req,body,order,t);
    const [row]=await select('INSERT INTO pos_order_drafts(id,merchant_id,shift_id,service_shift_id,cashier_user_id,customer_name,order_type,initial_request_hash,snapshot) VALUES(:order,:merchant,:shift,:shift,:cashier,:customer,:type,:hash,CAST(:snapshot AS jsonb)) ON CONFLICT DO NOTHING RETURNING '+fields,{...args,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
    if(!row)throw fail(409);
+   await markOccupied(req,snapshot.table,t);
    await audit(req,'order.draft_created',{order_id:row.id,revision:row.revision,cashier_user_id:current.cashier_user_id},t,current.id);
    return {row,created:true};
   });res.sendSuccess(result.row,'POS draft saved',result.created?201:200);
@@ -163,6 +186,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    assertQuote(req,current,body,snapshot);
    await assertTableFree(req,body,order,t);
    const [row]=await select('UPDATE pos_order_drafts SET customer_name=:customer,order_type=:type,snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
+   await markOccupied(req,snapshot.table,t);
    await audit(req,'order.draft_updated',{order_id:row.id,revision:row.revision,cashier_user_id:current.cashier_user_id},t,current.id);
    return row;
   });res.sendSuccess(result,'POS draft updated');
@@ -213,5 +237,5 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return row;
   });res.sendSuccess(result,'POS draft cancelled');
  });
- return {tables,catalog,list,detail,quote,create,update,appendQuote,append,cancel,paymentDetail,recordPayment};
+ return {tables,releaseTable,catalog,list,detail,quote,create,update,appendQuote,append,cancel,paymentDetail,recordPayment};
 };
