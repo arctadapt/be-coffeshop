@@ -9,7 +9,7 @@ const {pagination}=require('../utils/cashierPagination');
 const {assertRelease,releasedDecision}=require('../utils/posQrisReconciliation');
 const {rupiah}=require('../utils/posFoundation');
 const fields='id,merchant_id,order_id,shift_id,cashier_user_id,actor_id,order_revision,amount,gateway_order_id,gateway_transaction_id,status,qr_url,payment_id,created_at,updated_at,released_at,released_by,release_reason,release_remote_status,last_verified_at,last_remote_status,review_reason';
-const publicFields=a=>({id:a.id,order_id:a.order_id,amount:Number(a.amount),status:a.status,qr_url:a.status==='pending'?a.qr_url:null,payment_id:a.payment_id,released_at:a.released_at,last_verified_at:a.last_verified_at,last_remote_status:a.last_remote_status,review_reason:a.review_reason,mode:'gateway_sandbox'});
+const publicFields=a=>({late_settlement_eligible:a.status==='review'&&a.review_reason==='late_settlement_after_failure'&&!a.released_at&&!a.payment_id,id:a.id,order_id:a.order_id,amount:Number(a.amount),status:a.status,qr_url:a.status==='pending'?a.qr_url:null,payment_id:a.payment_id,released_at:a.released_at,last_verified_at:a.last_verified_at,last_remote_status:a.last_remote_status,review_reason:a.review_reason,mode:'gateway_sandbox'});
 module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
  async function scope(req,t,orderId){
   const current=await shift(req,t,await terminal(req,t));
@@ -47,6 +47,27 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
   }
   return recorded;
  }
+ async function settle(row,remote,t,observed,strict=false){
+   const reject=reason=>{if(strict)throw fail(409);return observed(update(row,t,'review',remote.transaction_id,null),reason);};
+   const args={merchant:row.merchant_id,order:row.order_id,shift:row.shift_id};
+   const [order]=await select('SELECT id,status,revision,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND service_shift_id=:shift FOR UPDATE',args,t);
+   const [current]=await select('SELECT status,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift FOR UPDATE',args,t);
+   const [sum]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order',args,t);
+   const [synthetic]=await select('SELECT id FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift LIMIT 1',args,t);
+   if(!order||!current||current.status!=='active'||current.cashier_user_id!==row.cashier_user_id||order.status!=='pending'||order.revision!==row.order_revision||Number(order.snapshot.total)-Number(sum.total)!==Number(row.amount)||synthetic)return reject('order_or_shift_changed');
+   if(strict){
+    const [refund]=await select('SELECT id FROM pos_refunds WHERE merchant_id=:merchant AND order_id=:order LIMIT 1',args,t);
+    const [other]=await select("SELECT id FROM pos_qris_attempts WHERE merchant_id=:merchant AND order_id=:order AND id<>:attempt AND status NOT IN ('settled','released') LIMIT 1",{...args,attempt:row.id},t);
+    if(refund||other||row.released_at||row.payment_id)throw fail(409);
+   }
+   const [entry]=await select("INSERT INTO pos_payments(id,merchant_id,order_id,shift_id,cashier_user_id,method,mode,amount,tendered,change_amount,reference,order_revision) VALUES(:payment,:merchant,:order,:shift,:cashier,'qris','gateway_sandbox',:amount,:amount,0,:reference,:revision) ON CONFLICT DO NOTHING RETURNING id",{...args,payment:randomUUID(),cashier:row.cashier_user_id,amount:Number(row.amount),reference:row.gateway_order_id,revision:row.order_revision},t);
+   if(!entry)return reject('ledger_conflict');
+   await exec("UPDATE pos_order_drafts SET status='paid',paid_at=now(),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order",args,t);
+   const [settled]=await select("UPDATE pos_qris_attempts SET status='settled',review_reason=NULL,gateway_transaction_id=:transactionId,payment_id=:payment,qr_url=NULL,updated_at=now() WHERE id=:id RETURNING "+fields,{id:row.id,transactionId:remote.transaction_id,payment:entry.id},t);
+   await enqueuePaidDocuments(select,args,t);
+   await exec("INSERT INTO pos_audit_events(id,merchant_id,actor_id,shift_id,event_type,details) VALUES(:id,:merchant,:actor,:shift,'payment.gateway_sandbox_settled',CAST(:details AS jsonb))",{...args,id:randomUUID(),actor:row.actor_id,details:JSON.stringify({order_id:row.order_id,payment_id:entry.id,attempt_id:row.id,source:'verified_gateway_status',amount:Number(row.amount)})},t);
+   return observed(settled,null);
+ }
  async function apply(initial,verified){
   return lockAttempt(initial,async(row,t)=>{
    const {remote,state}=verified;
@@ -63,19 +84,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
     return observed(update(row,t,state,remote.transaction_id,state==='pending'?row.qr_url:null),'unexpected_gateway_status');
    }
    if(row.status==='failed')return observed(update(row,t,'review',remote.transaction_id,null),'late_settlement_after_failure');
-   const args={merchant:row.merchant_id,order:row.order_id,shift:row.shift_id};
-   const [order]=await select('SELECT id,status,revision,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND service_shift_id=:shift FOR UPDATE',args,t);
-   const [current]=await select('SELECT status,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift FOR UPDATE',args,t);
-   const [sum]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order',args,t);
-   const [synthetic]=await select('SELECT id FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift LIMIT 1',args,t);
-   if(!order||!current||current.status!=='active'||current.cashier_user_id!==row.cashier_user_id||order.status!=='pending'||order.revision!==row.order_revision||Number(order.snapshot.total)-Number(sum.total)!==Number(row.amount)||synthetic)return observed(update(row,t,'review',remote.transaction_id,null),'order_or_shift_changed');
-   const [entry]=await select("INSERT INTO pos_payments(id,merchant_id,order_id,shift_id,cashier_user_id,method,mode,amount,tendered,change_amount,reference,order_revision) VALUES(:payment,:merchant,:order,:shift,:cashier,'qris','gateway_sandbox',:amount,:amount,0,:reference,:revision) ON CONFLICT DO NOTHING RETURNING id",{...args,payment:randomUUID(),cashier:row.cashier_user_id,amount:Number(row.amount),reference:row.gateway_order_id,revision:row.order_revision},t);
-   if(!entry)return observed(update(row,t,'review',remote.transaction_id,null),'ledger_conflict');
-   await exec("UPDATE pos_order_drafts SET status='paid',paid_at=now(),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order",args,t);
-   const [settled]=await select("UPDATE pos_qris_attempts SET status='settled',gateway_transaction_id=:transactionId,payment_id=:payment,qr_url=NULL,updated_at=now() WHERE id=:id RETURNING "+fields,{id:row.id,transactionId:remote.transaction_id,payment:entry.id},t);
-   await enqueuePaidDocuments(select,args,t);
-   await exec("INSERT INTO pos_audit_events(id,merchant_id,actor_id,shift_id,event_type,details) VALUES(:id,:merchant,:actor,:shift,'payment.gateway_sandbox_settled',CAST(:details AS jsonb))",{...args,id:randomUUID(),actor:row.actor_id,details:JSON.stringify({order_id:row.order_id,payment_id:entry.id,attempt_id:row.id,source:'verified_gateway_status',amount:Number(row.amount)})},t);
-   return observed(settled,null);
+   return settle(row,remote,t,observed);
   });
  }
  const create=handle(async(req,res)=>{
@@ -191,5 +200,46 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
   });
   res.sendSuccess(publicFields(result),'Gateway failure released after manager approval');
  });
- return {create,list,reconcile,webhook,managerList,managerCheck,managerRelease};
+ // A manager may accept only a previously uncredited, unreleased late settlement.
+ // Contradictory or released payments require independent refund/reconciliation evidence.
+ const managerAcceptLate=handle(async(req,res)=>{
+  gateway.guard();
+  const attemptId=id(req.params.attemptId),pin=req.body?.manager_pin,reason=clean(req.body?.reason,500);
+  if(!pinFormat(pin)||req.body?.confirmed!==true)throw fail(422);
+  async function authorized(t){
+   const context=await managerAttempt(req,t,attemptId);
+   const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
+   if(!manager||!await verifyManagerPin(req.merchantId,req.user.id,pin,manager.pin_hash))throw fail(401);
+   return context;
+  }
+  async function prior(t){
+   const [record]=await select('SELECT manager_user_id,reason,payment_id FROM pos_gateway_resolutions WHERE merchant_id=:merchant AND attempt_id=:attempt',{...base(req),attempt:attemptId},t);
+   return record;
+  }
+  function eligible(row,current){
+   if(row.status!=='review'||row.review_reason!=='late_settlement_after_failure'||row.released_at||row.payment_id||current.status!=='active'||row.last_remote_status!=='settlement')throw fail(409);
+  }
+  const initial=await tx(req,async t=>{
+   const {row,current}=await authorized(t);
+   const record=await prior(t);
+   if(record){if(record.manager_user_id!==req.user.id||record.reason!==reason||row.status!=='settled'||row.payment_id!==record.payment_id)throw fail(409);return {row,replay:true};}
+   eligible(row,current);return {row,replay:false};
+  });
+  if(initial.replay)return res.sendSuccess(publicFields(initial.row),'Existing approved settlement');
+  const verified=await gateway.status(initial.row);
+  const result=await tx(req,async t=>{
+   const {row,current}=await authorized(t);
+   const record=await prior(t);
+   if(record){if(record.manager_user_id!==req.user.id||record.reason!==reason||row.status!=='settled'||row.payment_id!==record.payment_id)throw fail(409);return row;}
+   eligible(row,current);
+   if(String(row.last_verified_at)!==String(initial.row.last_verified_at)||verified.state!=='settled'||gateway.verifyRemote(row,verified.remote)!=='settled')throw fail(409);
+   const settled=await settle(row,verified.remote,t,async(after,note)=>observe(row,await after,verified.remote,note,t),true);
+   const [saved]=await select("INSERT INTO pos_gateway_resolutions(id,merchant_id,attempt_id,payment_id,manager_user_id,reason,decision) VALUES(:id,:merchant,:attempt,:payment,:actor,:reason,'accept_late_settlement') ON CONFLICT DO NOTHING RETURNING id",{...base(req),id:randomUUID(),attempt:row.id,payment:settled.payment_id,reason},t);
+   if(!saved)throw fail(409);
+   await audit(req,'payment.gateway_late_settlement_accepted',{attempt_id:row.id,order_id:row.order_id,payment_id:settled.payment_id,resolution_id:saved.id,reason,amount:Number(row.amount)},t,row.shift_id);
+   return settled;
+  });
+  res.sendSuccess(publicFields(result),'Approved verified late settlement');
+ });
+ return {create,list,reconcile,webhook,managerList,managerCheck,managerRelease,managerAcceptLate};
 };

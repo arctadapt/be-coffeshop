@@ -59,6 +59,7 @@ module.exports=express=>{
   router.get('/gateway/qris/reconciliation',pos.qris.managerList);
   router.post('/gateway/qris/:attemptId/check',manageLimit,pos.qris.managerCheck);
   router.post('/gateway/qris/:attemptId/release',pinSession,pinBranch,pos.qris.managerRelease);
+  router.post('/gateway/qris/:attemptId/accept-late-settlement',pinSession,pinBranch,pos.qris.managerAcceptLate);
   router.post('/orders/:id/kitchen/confirm',pos.kitchen.confirm);
   router.get('/kitchen/tickets',pos.kitchen.list);
   router.post('/kitchen/tickets/:id/status',pos.kitchen.advance);

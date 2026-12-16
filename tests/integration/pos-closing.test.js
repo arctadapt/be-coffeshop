@@ -533,5 +533,26 @@ test('canonical QRIS status credits once, records observations and quarantines l
   const late=await useTerminal(f,'post',path);expect(late.status).toBe(200);expect(late.body.data).toMatchObject({status:'review',last_remote_status:'settlement',review_reason:'late_settlement_after_failure',payment_id:null});
   const secondDetail=await useTerminal(f,'get','/orders/'+second+'/payments');expect(secondDetail.body.data.payments).toHaveLength(0);
   expect((await useTerminal(f,'post','/shifts/closing').send({actual_cash:200000})).status).toBe(409);
+  expect((await auth(f,'put','/manager/pin',f.managerToken).send({pin:'456789',password})).status).toBe(200);
+  const resolvePath='/gateway/qris/'+b.id+'/accept-late-settlement';
+  const approval={manager_pin:'456789',reason:'Verified late settlement on original open bill',confirmed:true};
+  expect((await auth(f,'post',resolvePath).send(approval)).status).toBe(403);
+  expect((await auth(f,'post',resolvePath,f.managerToken).send({...approval,manager_pin:'111111'})).status).toBe(401);
+  status.mockResolvedValue({remote:{...b.remote,transaction_status:'expire',status_code:'202'},state:'failed'});
+  expect((await auth(f,'post',resolvePath,f.managerToken).send(approval)).status).toBe(409);
+  status.mockResolvedValue({remote:b.remote,state:'settled'});
+  const accepted=await auth(f,'post',resolvePath,f.managerToken).send(approval);
+  expect(accepted.status).toBe(200);expect(accepted.body.data).toMatchObject({status:'settled',review_reason:null,late_settlement_eligible:false});
+  const replay=await auth(f,'post',resolvePath,f.managerToken).send(approval);expect(replay.status).toBe(200);expect(replay.body.data.payment_id).toBe(accepted.body.data.payment_id);
+  const final=await useTerminal(f,'get','/orders/'+second+'/payments');expect(final.body.data.payments).toHaveLength(1);expect(final.body.data.paid).toBe(50000);
+  const [resolved]=await db.sequelize.query('SELECT count(*)::int AS count FROM pos_gateway_resolutions WHERE merchant_id=:merchant AND attempt_id=:attempt',{replacements:{merchant:f.merchant.id,attempt:b.id},type:db.Sequelize.QueryTypes.SELECT});expect(resolved.count).toBe(1);
+  const third=await order(),z=await reserve(third),zPath='/orders/'+third+'/qris/'+z.id+'/reconcile';
+  status.mockResolvedValue({remote:{...z.remote,transaction_status:'expire',status_code:'202'},state:'failed'});
+  expect((await useTerminal(f,'post',zPath)).status).toBe(200);
+  const release=await auth(f,'post','/gateway/qris/'+z.id+'/release',f.managerToken).send({manager_pin:'456789',reason:'Verified expiry',confirmed:true});expect(release.status).toBe(200);
+  status.mockResolvedValue({remote:z.remote,state:'settled'});
+  const lateReleased=await useTerminal(f,'post',zPath);expect(lateReleased.body.data).toMatchObject({status:'review',review_reason:'late_settlement_after_release',late_settlement_eligible:false});
+  expect((await auth(f,'post','/gateway/qris/'+z.id+'/accept-late-settlement',f.managerToken).send(approval)).status).toBe(409);
+  expect((await useTerminal(f,'get','/orders/'+third+'/payments')).body.data.payments).toHaveLength(0);
  }finally{guard.mockRestore();status.mockRestore();signature.mockRestore();}
 });
