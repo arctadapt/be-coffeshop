@@ -41,3 +41,6 @@ Default cashier flow submits only actual_cash. Server freezes recorded noncash t
 
 ## Cashier pre-closing review
 Provide a read-only current-shift payment ledger for matching receipts, including split/partial payments, refunds recorded in the current shift, bill identity, references and bank/terminal totals. Do not sum bill values across shifts. The review is optional, does not expose the frozen expected drawer balance, and does not mark settlement as verified. The cashier submits only the physical cash count for closing. Synthetic or legacy entries are explicitly excluded from the bill ledger and flagged; pending gateway attempts continue to block closing.
+
+## Phase 04C.1 — Gateway evidence and exception handling (QA)
+Record the latest independently verified remote status/time and explicit review reason, plus audit events for meaningful status changes. Duplicate verified settlement remains idempotent. Late settlement after failure/release, contradictory post-settlement status, changed order/shift or ledger conflict are quarantined, not silently credited. Integration tests use mocked canonical gateway responses on disposable test DB; no live credentials, charges, refunds, or settlement verification. Manager exception resolution and live deployment remain separate release blockers.

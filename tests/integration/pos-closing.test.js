@@ -507,3 +507,31 @@ test('cash-only closing derives noncash ledger on server and labels settlement u
  expect(closing.body.data.channel_ledger.find(c=>c.key===channel.body.data.id).expected).toBe(50000);
  expect((await useTerminal(f,'post','/shifts/closing/revise').send({actual_cash:cash,reason:'Count again'})).body.data).toMatchObject({revision:2,canFinalize:true,actual_source:'cash_count_ledger_noncash'});
 });
+
+test('canonical QRIS status credits once, records observations and quarantines late settlement',async()=>{
+ const gateway=require('../../utils/posQrisSandbox');
+ const guard=jest.spyOn(gateway,'guard').mockImplementation(()=>{});
+ const status=jest.spyOn(gateway,'status');
+ const signature=jest.spyOn(gateway,'verifyNotification').mockReturnValue(true);
+ try{
+  const f=await openedFixture();
+  const category=await db.category.create({merchant_id:f.merchant.id,name:'Gateway fixture',unique_id:randomUUID()});
+  const product=await db.product.create({category_id:category.id,name:'Drink',price:50000});
+  async function order(){const body={idempotency_id:randomUUID(),customer_name:'Gateway guest',order_type:'takeaway',products:[{id:product.id,qty:1,addons:[]}]};const q=await useTerminal(f,'post','/orders/quote').send(body);const saved=await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash});expect(saved.status).toBe(201);return body.idempotency_id;}
+  async function reserve(orderId){const attempt=randomUUID(),gatewayOrder='POS-'+attempt;await db.sequelize.query("INSERT INTO pos_qris_attempts(id,merchant_id,order_id,shift_id,cashier_user_id,actor_id,order_revision,amount,gateway_order_id) VALUES(:attempt,:merchant,:order,:shift,:cashier,:actor,1,50000,:gateway)",{replacements:{attempt,merchant:f.merchant.id,order:orderId,shift:f.shift.id,cashier:f.cashier.id,actor:f.owner.id,gateway:gatewayOrder}});return {id:attempt,remote:{order_id:gatewayOrder,gross_amount:'50000.00',currency:'IDR',payment_type:'qris',transaction_id:randomUUID(),transaction_status:'settlement',status_code:'200',fraud_status:'accept'}};}
+  const first=await order(),a=await reserve(first);
+  const webhook=()=>request(app).post('/v1/pos/gateway/qris/webhook').send({order_id:a.remote.order_id});
+  signature.mockReturnValueOnce(false);expect((await webhook()).status).toBe(403);
+  status.mockResolvedValue({remote:a.remote,state:'settled'});
+  expect((await webhook()).status).toBe(200);expect((await webhook()).status).toBe(200);
+  const detail=await useTerminal(f,'get','/orders/'+first+'/payments');expect(detail.body.data.payments).toHaveLength(1);expect(detail.body.data.paid).toBe(50000);
+  const [audit]=await db.sequelize.query("SELECT count(*)::int AS count FROM pos_audit_events WHERE merchant_id=:merchant AND event_type='payment.gateway_status_verified' AND details->>'attempt_id'=:attempt",{replacements:{merchant:f.merchant.id,attempt:a.id},type:db.Sequelize.QueryTypes.SELECT});expect(audit.count).toBe(1);
+  const second=await order(),b=await reserve(second),path='/orders/'+second+'/qris/'+b.id+'/reconcile';
+  status.mockResolvedValue({remote:{...b.remote,transaction_status:'expire',status_code:'202'},state:'failed'});
+  const expired=await useTerminal(f,'post',path);expect(expired.status).toBe(200);expect(expired.body.data).toMatchObject({status:'failed',last_remote_status:'expire'});
+  status.mockResolvedValue({remote:b.remote,state:'settled'});
+  const late=await useTerminal(f,'post',path);expect(late.status).toBe(200);expect(late.body.data).toMatchObject({status:'review',last_remote_status:'settlement',review_reason:'late_settlement_after_failure',payment_id:null});
+  const secondDetail=await useTerminal(f,'get','/orders/'+second+'/payments');expect(secondDetail.body.data.payments).toHaveLength(0);
+  expect((await useTerminal(f,'post','/shifts/closing').send({actual_cash:200000})).status).toBe(409);
+ }finally{guard.mockRestore();status.mockRestore();signature.mockRestore();}
+});

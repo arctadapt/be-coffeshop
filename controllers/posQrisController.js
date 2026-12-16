@@ -8,8 +8,8 @@ const {pinFormat}=require('../utils/posFoundation');
 const {pagination}=require('../utils/cashierPagination');
 const {assertRelease,releasedDecision}=require('../utils/posQrisReconciliation');
 const {rupiah}=require('../utils/posFoundation');
-const fields='id,merchant_id,order_id,shift_id,cashier_user_id,actor_id,order_revision,amount,gateway_order_id,gateway_transaction_id,status,qr_url,payment_id,created_at,updated_at,released_at,released_by,release_reason,release_remote_status';
-const publicFields=a=>({id:a.id,order_id:a.order_id,amount:Number(a.amount),status:a.status,qr_url:a.status==='pending'?a.qr_url:null,payment_id:a.payment_id,released_at:a.released_at,mode:'gateway_sandbox'});
+const fields='id,merchant_id,order_id,shift_id,cashier_user_id,actor_id,order_revision,amount,gateway_order_id,gateway_transaction_id,status,qr_url,payment_id,created_at,updated_at,released_at,released_by,release_reason,release_remote_status,last_verified_at,last_remote_status,review_reason';
+const publicFields=a=>({id:a.id,order_id:a.order_id,amount:Number(a.amount),status:a.status,qr_url:a.status==='pending'?a.qr_url:null,payment_id:a.payment_id,released_at:a.released_at,last_verified_at:a.last_verified_at,last_remote_status:a.last_remote_status,review_reason:a.review_reason,mode:'gateway_sandbox'});
 module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
  async function scope(req,t,orderId){
   const current=await shift(req,t,await terminal(req,t));
@@ -35,34 +35,47 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
   const [item]=await select('UPDATE pos_qris_attempts SET status=:status,gateway_transaction_id=COALESCE(gateway_transaction_id,:transactionId),qr_url=:qrUrl,updated_at=now() WHERE id=:id RETURNING '+fields,{id:row.id,status,transactionId:transactionId??null,qrUrl:qrUrl??null},t);
   return item;
  }
+ // Only a validated canonical status response reaches this function.
+ // Do not persist the raw provider payload or credentials.
+ async function observe(before,after,remote,reason,t){
+  const allowed=['settlement','pending','expire','cancel','deny','failure','capture','refund','partial_refund','authorize','chargeback','partial_chargeback'];
+  const remoteStatus=allowed.includes(remote.transaction_status)?remote.transaction_status:'other';
+  const reviewReason=after.status==='review'?(before.review_reason||reason||'unexpected_status'):null;
+  const [recorded]=await select('UPDATE pos_qris_attempts SET last_verified_at=now(),last_remote_status=:remote,review_reason=:reason WHERE id=:id AND merchant_id=:merchant RETURNING '+fields,{id:after.id,merchant:after.merchant_id,remote:remoteStatus,reason:reviewReason},t);
+  if(before.status!==after.status||before.last_remote_status!==remoteStatus||before.review_reason!==reviewReason){
+   await exec("INSERT INTO pos_audit_events(id,merchant_id,actor_id,shift_id,event_type,details) VALUES(:id,:merchant,:actor,:shift,'payment.gateway_status_verified',CAST(:details AS jsonb))",{id:randomUUID(),merchant:after.merchant_id,actor:after.actor_id,shift:after.shift_id,details:JSON.stringify({attempt_id:after.id,order_id:after.order_id,from:before.status,to:after.status,remote_status:remoteStatus,review_reason:reviewReason,source:'canonical_gateway_status',amount:Number(after.amount)})},t);
+  }
+  return recorded;
+ }
  async function apply(initial,verified){
   return lockAttempt(initial,async(row,t)=>{
    const {remote,state}=verified;
    const latest=gateway.verifyRemote(row,remote);
    if(latest!==state)throw fail(409);
+   const observed=async(after,reason)=>observe(row,await after,remote,reason,t);
    const released=releasedDecision(row,state);
-   if(released)return released===row.status?row:update(row,t,released,remote.transaction_id,null);
-   if(row.status==='settled')return ['review','failed'].includes(state)?update(row,t,'review',remote.transaction_id,null):row;
-   if(row.status==='review')return row;
+   if(released)return observed(released===row.status?row:update(row,t,released,remote.transaction_id,null),state==='settled'?'late_settlement_after_release':'contradiction_after_release');
+   if(row.status==='settled')return observed(['review','failed'].includes(state)?update(row,t,'review',remote.transaction_id,null):row,'contradiction_after_settlement');
+   if(row.status==='review')return observed(row,row.review_reason);
    if(state!=='settled'){
     // An old pending status must not overwrite terminal failure.
-    if(row.status==='failed'&&state==='pending')return row;
-    return update(row,t,state,remote.transaction_id,state==='pending'?row.qr_url:null);
+    if(row.status==='failed'&&state==='pending')return observed(row,null);
+    return observed(update(row,t,state,remote.transaction_id,state==='pending'?row.qr_url:null),'unexpected_gateway_status');
    }
-   if(row.status==='failed')return update(row,t,'review',remote.transaction_id,null);
+   if(row.status==='failed')return observed(update(row,t,'review',remote.transaction_id,null),'late_settlement_after_failure');
    const args={merchant:row.merchant_id,order:row.order_id,shift:row.shift_id};
    const [order]=await select('SELECT id,status,revision,snapshot FROM pos_order_drafts WHERE merchant_id=:merchant AND id=:order AND service_shift_id=:shift FOR UPDATE',args,t);
    const [current]=await select('SELECT status,cashier_user_id FROM pos_shifts WHERE merchant_id=:merchant AND id=:shift FOR UPDATE',args,t);
    const [sum]=await select('SELECT COALESCE(SUM(amount),0)::text AS total FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order',args,t);
    const [synthetic]=await select('SELECT id FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift LIMIT 1',args,t);
-   if(!order||!current||current.status!=='active'||current.cashier_user_id!==row.cashier_user_id||order.status!=='pending'||order.revision!==row.order_revision||Number(order.snapshot.total)-Number(sum.total)!==Number(row.amount)||synthetic)return update(row,t,'review',remote.transaction_id,null);
+   if(!order||!current||current.status!=='active'||current.cashier_user_id!==row.cashier_user_id||order.status!=='pending'||order.revision!==row.order_revision||Number(order.snapshot.total)-Number(sum.total)!==Number(row.amount)||synthetic)return observed(update(row,t,'review',remote.transaction_id,null),'order_or_shift_changed');
    const [entry]=await select("INSERT INTO pos_payments(id,merchant_id,order_id,shift_id,cashier_user_id,method,mode,amount,tendered,change_amount,reference,order_revision) VALUES(:payment,:merchant,:order,:shift,:cashier,'qris','gateway_sandbox',:amount,:amount,0,:reference,:revision) ON CONFLICT DO NOTHING RETURNING id",{...args,payment:randomUUID(),cashier:row.cashier_user_id,amount:Number(row.amount),reference:row.gateway_order_id,revision:row.order_revision},t);
-   if(!entry)return update(row,t,'review',remote.transaction_id,null);
+   if(!entry)return observed(update(row,t,'review',remote.transaction_id,null),'ledger_conflict');
    await exec("UPDATE pos_order_drafts SET status='paid',paid_at=now(),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order",args,t);
    const [settled]=await select("UPDATE pos_qris_attempts SET status='settled',gateway_transaction_id=:transactionId,payment_id=:payment,qr_url=NULL,updated_at=now() WHERE id=:id RETURNING "+fields,{id:row.id,transactionId:remote.transaction_id,payment:entry.id},t);
    await enqueuePaidDocuments(select,args,t);
    await exec("INSERT INTO pos_audit_events(id,merchant_id,actor_id,shift_id,event_type,details) VALUES(:id,:merchant,:actor,:shift,'payment.gateway_sandbox_settled',CAST(:details AS jsonb))",{...args,id:randomUUID(),actor:row.actor_id,details:JSON.stringify({order_id:row.order_id,payment_id:entry.id,attempt_id:row.id,source:'verified_gateway_status',amount:Number(row.amount)})},t);
-   return settled;
+   return observed(settled,null);
   });
  }
  const create=handle(async(req,res)=>{
@@ -137,7 +150,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
  }
  const managerList=handle(async(req,res)=>{
   const {page,limit,offset}=pagination(req.query);
-  const rows=await tx(req,t=>select(`SELECT a.id,a.order_id,a.shift_id,a.status,a.amount,a.created_at,a.released_at,s.status AS shift_status,o.customer_name
+  const rows=await tx(req,t=>select(`SELECT a.id,a.order_id,a.shift_id,a.status,a.amount,a.created_at,a.released_at,a.last_verified_at,a.last_remote_status,a.review_reason,s.status AS shift_status,o.customer_name
     FROM pos_qris_attempts a JOIN pos_shifts s ON s.merchant_id=a.merchant_id AND s.id=a.shift_id
     JOIN pos_order_drafts o ON o.merchant_id=a.merchant_id AND o.id=a.order_id
     WHERE a.merchant_id=:merchant AND a.status NOT IN ('settled','released') AND s.opened_by<>:actor AND s.cashier_user_id<>:actor
@@ -174,7 +187,7 @@ module.exports=({tx,terminal,shift,select,exec,base,handle,id,clean,audit})=>{
    assertRelease(row,verified,current,order);
    const [updated]=await select("UPDATE pos_qris_attempts SET status='released',released_at=now(),released_by=:actor,release_reason=:reason,release_remote_status=:remote,qr_url=NULL,updated_at=now() WHERE merchant_id=:merchant AND id=:attempt RETURNING "+fields,{...base(req),attempt:row.id,reason,remote:verified.remote.transaction_status},t);
    await audit(req,'payment.gateway_sandbox_released',{attempt_id:row.id,order_id:row.order_id,reason,remote_status:verified.remote.transaction_status},t,row.shift_id);
-   return updated;
+   return observe(row,updated,verified.remote,null,t);
   });
   res.sendSuccess(publicFields(result),'Gateway failure released after manager approval');
  });
