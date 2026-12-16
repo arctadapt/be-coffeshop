@@ -1,0 +1,22 @@
+# Coffee Shop v3.0 — Production Readiness
+Status: approved direction for development; no production deployment authorized by this branch.
+Source: Coffee Shop: Alur dan Aturan Production, 16 December 2026.
+
+## Phase 01 — Open bill
+- Append items to an open bill, including partially paid bills; preserve historical product snapshots, payment records and shift attribution.
+- Quote and commit additional lines server-side, revision-checked and merchant-scoped. Never re-open a paid bill.
+- Existing QA draft editing is retained temporarily; confirmed kitchen items will be locked and reductions routed through manager-authorized void/refund when kitchen integration is implemented.
+- Database-level uniqueness for open tables, manager-approved cancel and item-level void remain acceptance requirements.
+
+## Remaining phases
+02 Table occupancy independent of payment, manual release, move/merge with history.
+03 Kitchen Display, printer fallback, new-item-only tickets, idempotent delivery and delayed-order alerts.
+04 Verified gateway, terminal/EDC references, webhook deduplication and late payment reconciliation.
+05 Manager-authorized void/cancel/refund, immutable history, shift of refund.
+06 Server-enforced role permissions, PIN hashing and lockout, rotating table tokens and audit.
+07 Integer IDR, configured tax/service/discount/rounding, availability, cash movements.
+08 Blind closing and auditable corrections, handover preserving original payment shift.
+09 Reject offline transactions for first release; migration, backup and recovery tests, monitoring.
+10 Full release acceptance including gateway failure/expiry/replay, kitchen reconnect, reconciliation, security, staff trial.
+
+No changes to live database or activation of QA flags in hosted environments. Payment providers and tax settings require merchant configuration before live release.

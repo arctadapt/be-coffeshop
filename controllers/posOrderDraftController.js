@@ -167,6 +167,40 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return row;
   });res.sendSuccess(result,'POS draft updated');
  });
+ // Append-only amendment: old lines and their prices remain immutable.
+ // The reviewed quote is bound to the order, its revision and the current shift.
+ async function appendContext(req,t){
+  const order=id(req.params.id),revision=req.body?.revision;
+  if(!Number.isSafeInteger(revision)||revision<1)throw fail(422);
+  const items=money.normalizeOrder(req.body?.products);
+  const current=await active(req,t),old=await read(req,current,order,t);
+  if(old.status!=='pending'||old.revision!==revision)throw fail(409);
+  await assertNoUnresolvedGateway(req,order,t);
+  const payments=await paymentRows(req,order,t),summary=await paymentSummary(old,payments,req,t);
+  if(summary.refunded!==0)throw fail(409);
+  if(!Array.isArray(old.snapshot.products)||!Array.isArray(old.snapshot.taxes)||old.snapshot.products.length+items.length>100)throw fail(422);
+  // New products use current catalog prices; existing lines and the original tax rates are frozen.
+  const added=await priceLines(items,req.merchantId,t);
+  const products=[...old.snapshot.products,...added];
+  const snapshot={...old.snapshot,products,...money.orderTotals(products,old.snapshot.taxes)};
+  if(snapshot.total<old.snapshot.total||snapshot.total<=summary.paid)throw fail(409);
+  const quote_hash=digest({merchant_id:req.merchantId,shift_id:current.id,order,revision,items,snapshot});
+  return {current,old,snapshot,quote_hash,paid:summary.paid,added};
+ }
+ const appendQuote=handle(async(req,res)=>{
+  const result=await tx(req,async t=>{const a=await appendContext(req,t);return {snapshot:a.snapshot,quote_hash:a.quote_hash,payment_received:a.paid,remaining:a.snapshot.total-a.paid};});
+  res.sendSuccess(result,'Review additional items');
+ });
+ const append=handle(async(req,res)=>{
+  const result=await tx(req,async t=>{
+   const a=await appendContext(req,t);
+   if(typeof req.body?.quote_hash!=='string'||req.body.quote_hash!==a.quote_hash)throw fail(409);
+   const [row]=await select('UPDATE pos_order_drafts SET snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order AND revision=:revision AND status=\'pending\' RETURNING '+fields,{...scope(req,a.current),order:a.old.id,revision:a.old.revision,snapshot:JSON.stringify(a.snapshot)},t);
+   if(!row)throw fail(409);
+   await audit(req,'order.items_appended',{order_id:row.id,revision:row.revision,previous_total:a.old.snapshot.total,total:a.snapshot.total,added:a.added,payment_received:a.paid},t,a.current.id);
+   return {...row,payment_received:a.paid};
+  });res.sendSuccess(result,'Additional items saved');
+ });
  const cancel=handle(async(req,res)=>{
   const order=id(req.params.id),reason=clean(req.body?.reason,500),revision=req.body?.revision;
   if(!Number.isSafeInteger(revision)||revision<1)throw fail(422);
@@ -179,5 +213,5 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    return row;
   });res.sendSuccess(result,'POS draft cancelled');
  });
- return {tables,catalog,list,detail,quote,create,update,cancel,paymentDetail,recordPayment};
+ return {tables,catalog,list,detail,quote,create,update,appendQuote,append,cancel,paymentDetail,recordPayment};
 };

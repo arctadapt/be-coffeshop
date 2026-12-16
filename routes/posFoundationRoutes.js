@@ -38,6 +38,8 @@ module.exports=express=>{
   router.post('/orders/:id/refunds',pinSession,pinBranch,pos.refundOps.record);
   router.get('/orders/:id',pos.orderDrafts.detail);
   router.put('/orders/:id',pos.orderDrafts.update);
+  router.post('/orders/:id/append/quote',pos.orderDrafts.appendQuote);
+  router.post('/orders/:id/append',pos.orderDrafts.append);
   router.post('/orders/:id/cancel',pos.orderDrafts.cancel);
   router.get('/orders/:id/payments',pos.orderDrafts.paymentDetail);
   router.post('/orders/:id/payments',pos.orderDrafts.recordPayment);

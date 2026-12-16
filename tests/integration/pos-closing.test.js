@@ -352,3 +352,27 @@ test('confirmed closing queues partial order and successor receives only new pay
  expect((await auth(f,'post','/shifts/open',f.managerToken).set('x-pos-terminal-id',f.terminal.id).set('x-pos-terminal-credential',f.terminal.terminal_credential).send({pin:'001234',opening_cash:200000})).status).toBe(409);
  const [closedBranch]=await db.sequelize.query('SELECT operating_status FROM pos_branch_settings WHERE merchant_id=:merchant',{replacements:{merchant:f.merchant.id},type:db.Sequelize.QueryTypes.SELECT});expect(closedBranch.operating_status).toBe('closed');
 });
+
+test('append after partial payment preserves original prices and payment ledger, rejects stale revision',async()=>{
+ const f=await refundableFixture(true),other=await openedFixture();
+ const path='/orders/'+f.orderId;
+ const original=(await useTerminal(f,'get',path)).body.data;
+ const productId=original.snapshot.products[0].id;
+ await db.product.update({price:120000},{where:{id:productId}});
+ const body={revision:original.revision,products:[{id:productId,qty:1,addons:[]}]};
+ const quote=await useTerminal(f,'post',path+'/append/quote').send(body);
+ expect(quote.status).toBe(200);
+ expect(quote.body.data).toMatchObject({payment_received:60000,remaining:160000,snapshot:{total:220000}});
+ expect(quote.body.data.snapshot.products[0]).toEqual(original.snapshot.products[0]);
+ expect((await useTerminal(other,'post',path+'/append/quote').send(body)).status).toBe(404);
+ const request={...body,quote_hash:quote.body.data.quote_hash};
+ expect((await useTerminal(f,'post',path+'/append').send({...request,quote_hash:'bad'})).status).toBe(409);
+ const appended=await useTerminal(f,'post',path+'/append').send(request);
+ expect(appended.status).toBe(200);expect(appended.body.data).toMatchObject({revision:original.revision+1,payment_received:60000,snapshot:{total:220000}});
+ expect((await useTerminal(f,'post',path+'/append').send(request)).status).toBe(409);
+ const payment=(await useTerminal(f,'get',path+'/payments')).body.data;
+ expect(payment.payments).toEqual(f.payments);expect(payment.remaining).toBe(160000);
+ const final=await useTerminal(f,'post',path+'/payments').send({idempotency_id:randomUUID(),revision:appended.body.data.revision,mode:'manual_qa',confirmed:true,method:'cash',tendered:160000});
+ expect(final.status).toBe(201);expect(final.body.data.order.status).toBe('paid');
+ expect((await useTerminal(f,'post',path+'/append/quote').send({...body,revision:final.body.data.order.revision})).status).toBe(409);
+});
