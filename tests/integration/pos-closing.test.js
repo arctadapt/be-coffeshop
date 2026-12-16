@@ -442,3 +442,27 @@ test('kitchen confirmation is idempotent, additions contain only new lines and q
  expect((await useTerminal(f,'post',statusPath).send({revision:ready.body.data.revision,status:'delivered'})).status).toBe(200);
  expect((await useTerminal(f,'get',queue)).body.data.tickets).toHaveLength(1);
 });
+
+test('manual payment channel validates merchant, method, active state and preserves replay',async()=>{
+ const f=await openedFixture(),other=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'EDC fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Drink',price:50000});
+ const channelBody={method:'qris',provider:'Bank A',terminal_label:'EDC 01'};
+ const channel=await auth(f,'post','/payment-channels').send(channelBody);expect(channel.status).toBe(201);
+ const foreign=await auth(other,'post','/payment-channels').send(channelBody);expect(foreign.status).toBe(201);
+ const debit=await auth(f,'post','/payment-channels').send({...channelBody,method:'debit'});expect(debit.status).toBe(201);
+ const body={idempotency_id:randomUUID(),customer_name:'Fixture guest',order_type:'takeaway',products:[{id:product.id,qty:1,addons:[]}]};
+ const q=await useTerminal(f,'post','/orders/quote').send(body);
+ expect((await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash})).status).toBe(201);
+ const path='/orders/'+body.idempotency_id+'/payments',pay=b=>useTerminal(f,'post',path).send(b);
+ const p={idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'qris',tendered:20000,reference:'fixture-channel-'+randomUUID()};
+ expect((await pay(p)).status).toBe(422);
+ expect((await pay({...p,channel_id:foreign.body.data.id})).status).toBe(422);
+ expect((await pay({...p,channel_id:debit.body.data.id})).status).toBe(422);
+ expect((await auth(f,'get','/shifts/'+f.shift.id+'/payment-channels')).status).toBe(409);
+ const request={...p,channel_id:channel.body.data.id};
+ const paid=await pay(request);expect(paid.status).toBe(201);expect(paid.body.data.payments[0]).toMatchObject({channel_id:channel.body.data.id,channel_snapshot:{provider:'Bank A',terminal_label:'EDC 01'}});
+ expect((await auth(f,'post','/payment-channels/'+channel.body.data.id+'/disable')).status).toBe(200);
+ expect((await pay(request)).status).toBe(200);
+ expect((await pay({...request,idempotency_id:randomUUID(),revision:2,reference:'new-'+randomUUID()})).status).toBe(422);
+});

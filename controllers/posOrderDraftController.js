@@ -26,7 +26,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   return current;
  }
  const scope=(req,current)=>({...base(req),shift:current.id,cashier:current.cashier_user_id});
- const paymentFields='id,order_id,shift_id,cashier_user_id,method,mode,amount,tendered,change_amount,reference,order_revision,created_at';
+ const paymentFields='id,order_id,shift_id,cashier_user_id,method,mode,amount,tendered,change_amount,reference,order_revision,created_at,channel_id,channel_snapshot';
  async function paymentRows(req,order,t){
   return select('SELECT '+paymentFields+' FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order ORDER BY created_at,id',{...base(req),order},t);
  }
@@ -57,13 +57,15 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const order=id(req.params.id),paymentId=id(req.body?.idempotency_id),method=req.body?.method,revision=req.body?.revision;
   const tendered=rupiah(req.body?.tendered);
   if(!METHODS.includes(method)||!tendered||!Number.isSafeInteger(revision)||revision<1||req.body?.confirmed!==true||req.body?.mode!=='manual_qa')throw fail(422);
+  const channel=req.body?.channel_id==null?null:id(req.body.channel_id);
+  if(method==='cash'&&channel)throw fail(422);
   const reference=method==='cash'?null:clean(req.body?.reference,120);
   if(method==='cash'&&req.body?.reference!=null)throw fail(422);
   const result=await tx(req,async t=>{
    const current=await active(req,t),row=await read(req,current,order,t),payments=await paymentRows(req,order,t);
    const old=payments.find(p=>p.id===paymentId);
    if(old){
-    if(old.shift_id!==current.id||old.method!==method||Number(old.tendered)!==tendered||old.reference!==reference||old.order_revision!==revision)throw fail(409);
+    if(old.shift_id!==current.id||old.method!==method||Number(old.tendered)!==tendered||old.reference!==reference||old.order_revision!==revision||(old.channel_id||null)!==channel)throw fail(409);
     return {summary:await paymentSummary(row,payments,req,t),created:false};
    }
    if(row.status!=='pending'||row.revision!==revision)throw fail(409);
@@ -71,14 +73,17 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    const {remaining}=await paymentSummary(row,payments,req,t);
    if(remaining<=0||(method!=='cash'&&tendered>remaining))throw fail(422);
    const amount=Math.min(tendered,remaining),change=tendered-amount;
+   let channelSnapshot=null;
+   if(channel){const [chosen]=await select('SELECT id,method,provider,terminal_label FROM pos_payment_channels WHERE merchant_id=:merchant AND id=:channel AND active=true',{...base(req),channel},t);if(!chosen||chosen.method!==method)throw fail(422);channelSnapshot=chosen;}
+   else if(method!=='cash'){const [configured]=await select('SELECT id FROM pos_payment_channels WHERE merchant_id=:merchant AND method=:method AND active=true LIMIT 1',{...base(req),method},t);if(configured)throw fail(422);}
    // Synthetic receipt fixtures must never be mixed with attributed QA payment records.
    const [fixture]=await select('SELECT id FROM pos_simulated_payment_entries WHERE merchant_id=:merchant AND shift_id=:shift LIMIT 1',scope(req,current),t);
    if(fixture)throw fail(409);
-   const [entry]=await select('INSERT INTO pos_payments(id,merchant_id,order_id,shift_id,cashier_user_id,method,amount,tendered,change_amount,reference,order_revision) VALUES(:payment,:merchant,:order,:shift,:cashier,:method,:amount,:tendered,:change,:reference,:revision) ON CONFLICT DO NOTHING RETURNING '+paymentFields,{...scope(req,current),payment:paymentId,order,method,amount,tendered,change,reference,revision},t);
+   const [entry]=await select('INSERT INTO pos_payments(id,merchant_id,order_id,shift_id,cashier_user_id,method,amount,tendered,change_amount,reference,order_revision,channel_id,channel_snapshot) VALUES(:payment,:merchant,:order,:shift,:cashier,:method,:amount,:tendered,:change,:reference,:revision,:channel,CAST(:channelSnapshot AS jsonb)) ON CONFLICT DO NOTHING RETURNING '+paymentFields,{...scope(req,current),payment:paymentId,order,method,amount,tendered,change,reference,revision,channel,channelSnapshot:channelSnapshot?JSON.stringify(channelSnapshot):null},t);
    if(!entry)throw fail(409);
    const [updated]=await select("UPDATE pos_order_drafts SET status=CASE WHEN :remaining = 0 THEN 'paid' ELSE 'pending' END,paid_at=CASE WHEN :remaining = 0 THEN now() ELSE NULL END,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING "+fields,{...scope(req,current),order,remaining:remaining-amount},t);
    if(updated.status==='paid')await enqueuePaidDocuments(select,{...scope(req,current),order},t);
-   await audit(req,'payment.manual_qa_recorded',{order_id:order,payment_id:entry.id,method,amount,change_amount:change,cashier_user_id:current.cashier_user_id},t,current.id);
+   await audit(req,'payment.manual_qa_recorded',{order_id:order,payment_id:entry.id,method,amount,channel_id:channel,change_amount:change,cashier_user_id:current.cashier_user_id},t,current.id);
    return {summary:await paymentSummary(updated,[...payments,entry],req,t),created:true};
   });res.sendSuccess(result.summary,'Manual QA payment recorded',result.created?201:200);
  });

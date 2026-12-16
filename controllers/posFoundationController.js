@@ -306,4 +306,5 @@ const kitchen=require('./posKitchenController')({tx,terminal,shift,select,base,h
 const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const handover=require('./posHandoverController')({tx,terminal,shift,select,base,handle,id,audit});
 const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,handle,clean,audit});
-module.exports={kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+const paymentChannels=require('./posPaymentChannelsController')({tx,select,base,handle,id,clean,audit});
+module.exports={paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};

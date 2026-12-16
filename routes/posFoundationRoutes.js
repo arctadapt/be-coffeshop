@@ -28,6 +28,10 @@ module.exports=express=>{
   router.get('/shifts/recovery-candidates',pos.recoveryCandidates);
   router.get('/shifts/:id/closing-snapshot',pos.closedSnapshot);
   router.post('/shifts/:id/recover',pinSession,pinBranch,pos.recoverShift);
+  router.get('/payment-channels',pos.paymentChannels.list);
+  router.post('/payment-channels',manageLimit,pos.paymentChannels.create);
+  router.post('/payment-channels/:id/disable',manageLimit,pos.paymentChannels.disable);
+  router.get('/shifts/:shiftId/payment-channels',pos.paymentChannels.closedReport);
   router.get('/tables',pos.orderDrafts.tables);
   router.post('/tables/:id/release',pos.orderDrafts.releaseTable);
   router.get('/catalog',pos.orderDrafts.catalog);
