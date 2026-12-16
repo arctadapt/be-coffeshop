@@ -30,7 +30,7 @@ async function fixture(){
   const {session,scope}=await createSession(account);
   return signAccessToken(buildTokenPayload(account,{merchants:scope.merchant}),session.id);
  }
- return {merchant,owner,manager,cashier,token:await token(owner),managerToken:await token(manager)};
+ return {merchant,owner,manager,cashier,plan,member,tokenFor:token,token:await token(owner),managerToken:await token(manager)};
 }
 const auth=(f,method,path,token=f.token)=>request(app)[method]('/v1/pos'+path).set('Authorization','Bearer '+token).set('x-merchant-id',f.merchant.id);
 const useTerminal=(f,method,path)=>auth(f,method,path).set('x-pos-terminal-id',f.terminal.id).set('x-pos-terminal-credential',f.terminal.terminal_credential);
@@ -682,4 +682,30 @@ test('delivered product return records quantity and disposition without rewritin
  const [receipt]=await db.sequelize.query("SELECT snapshot FROM pos_print_jobs WHERE order_id=:order AND kind='paid_receipt'",{replacements:{order:body.idempotency_id},type:db.Sequelize.QueryTypes.SELECT});expect(receipt.snapshot).toMatchObject({total:90000,products:[{qty:3}]});
  const [k]=await db.sequelize.query("SELECT status,snapshot FROM pos_kitchen_tickets WHERE id=:ticket",{replacements:{ticket},type:db.Sequelize.QueryTypes.SELECT});expect(k).toMatchObject({status:'delivered',snapshot:{products:[{qty:3}]}});
  expect((await useTerminal(f,'post','/shifts/closing').send({actual_cash:200000})).body.data).toMatchObject({expected:{cash:200000},canFinalize:true});
+});
+
+test('scheduled kitchen staff are scoped to granted kitchen actions and revocation is immediate',async()=>{
+ const f=await openedFixture(),staff=await f.member('Store Staff','barista');
+ const subscription=await db.subscribe_exist.create({subscribe_id:f.plan.id,start_date:new Date(),end_date:new Date(Date.now()+86400000),order_id:'barista-'+randomUUID(),payment_type:'test',transaction_status:'settlement',gross_amount:100});
+ await db.user_subscribe_exist.create({user_id:staff.id,subscribe_exist_id:subscription.id});
+ const schedule=await db.master_shift.create({merchant_id:f.merchant.id,shift_name:'QA barista',start_time:'00:00:00',end_time:'23:59:59',day:require('../../utils/date').getCurrentDay(),unique_id:randomUUID()});
+ await db.shift_schedule.create({user_id:staff.id,shift_id:schedule.id,unique_join:randomUUID()});
+ const token=await f.tokenFor(staff),k=(method,path)=>auth(f,method,path,token);
+ expect((await k('get','/kitchen/tickets')).status).toBe(403);
+ expect((await auth(f,'put','/kitchen/staff/'+f.cashier.id,f.managerToken).send({active:true})).status).toBe(409);
+ expect((await auth(f,'put','/kitchen/staff/'+staff.id,f.managerToken).send({active:true})).status).toBe(200);
+ expect((await k('get','/kitchen/access')).body.data.role).toBe('barista');
+ for(const path of ['/orders','/catalog','/refund-candidates','/shifts/current','/terminals','/kitchen/staff'])expect((await k('get',path)).status).toBe(403);
+ expect((await k('post','/shifts/open').send({pin:'001234',opening_cash:0})).status).toBe(403);
+ expect((await auth(f,'put','/cashiers/'+staff.id+'/pin').send({pin:'006789'})).status).toBe(409);
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Barista fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Drink',price:30000});
+ const body={idempotency_id:randomUUID(),customer_name:'Kitchen guest',order_type:'takeaway',products:[{id:product.id,qty:1,addons:[]}]};
+ const quote=await useTerminal(f,'post','/orders/quote').send(body);expect((await useTerminal(f,'post','/orders').send({...body,quote_hash:quote.body.data.quote_hash})).status).toBe(201);
+ const ticket=(await useTerminal(f,'post','/orders/'+body.idempotency_id+'/kitchen/confirm').send({revision:1})).body.data.ticket_id;
+ const queue=await k('get','/kitchen/tickets');expect(queue.body.data.tickets.map(t=>t.id)).toContain(ticket);
+ expect((await k('post','/kitchen/tickets/'+ticket+'/status').send({revision:1,status:'preparing'})).status).toBe(200);
+ expect((await auth(f,'put','/kitchen/staff/'+staff.id,f.managerToken).send({active:false})).status).toBe(200);
+ expect((await k('post','/kitchen/tickets/'+ticket+'/status').send({revision:2,status:'ready'})).status).toBe(403);
+ expect((await k('get','/kitchen/tickets')).status).toBe(403);
 });

@@ -62,3 +62,6 @@ A separate manager can record a manual QA refund against a paid bill from a clos
 
 ## Phase 05C.2 — Delivered product return with refund (QA)
 Record returned quantities and disposition (discarded or quality review) linked to the immutable refund operation. Require delivered ticket mapping, original paid snapshot and exact cumulative repricing against original tax rates. Prevent quantity over-return and mixed standalone refund/return histories. Original receipt and delivered kitchen tickets remain unchanged; no inventory restock or actual bank refund. Supports original or selected active receiving shift, subject to existing refund constraints.
+
+## Phase 06A — Scoped kitchen staff (QA)
+Grant/revoke kitchen-only POS access per merchant to scheduled, authenticated Store Staff under existing subscription/session rules. Kitchen actions recheck grant inside the merchant transaction, no cashier terminal or cash shift required. Manager/owner legacy QA path still requires active cashier shift for kitchen actions. Staff routes explicitly exclude financial, order, terminal, and manager endpoints. Kitchen grants cannot overlap active cashier PIN assignments. Audit grants, revocations, and ticket actor. This is POS-specific separation, not a new global platform role or production authentication rollout.

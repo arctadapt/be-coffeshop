@@ -4,8 +4,9 @@ const {pagination}=require('../utils/cashierPagination');
 const {confirmed,enqueue}=require('../utils/posKitchen');
 const fields='id,order_id,origin_order_id,order_revision,kind,snapshot,table_info,status,revision,notice,created_at,updated_at,accepted_at,correction_pending,correction_note,correction_ack_at';
 const transitions={new:'preparing',preparing:'ready',ready:'delivered'};
-module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
+module.exports=({tx,terminal,shift,select,base,handle,id,audit,assertKitchen})=>{
  async function active(req,t){const current=await shift(req,t,await terminal(req,t));if(current.status!=='active')throw fail(409);return current;}
+ async function kitchenActor(req,t){if(req.user.role==='Store Staff'){await assertKitchen(req,t);return {id:null};}return active(req,t);}
  const confirm=handle(async(req,res)=>{
   const order=id(req.params.id),revision=req.body?.revision;
   if(!Number.isSafeInteger(revision)||revision<1)throw fail(422);
@@ -26,7 +27,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
  const list=handle(async(req,res)=>{
   const {page,limit,offset}=pagination(req.query);
   const result=await tx(req,async t=>{
-   await active(req,t);
+   await kitchenActor(req,t);
    const tickets=await select("SELECT "+fields+",(status='new' AND created_at<=now()-interval '2 minutes') AS overdue FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND (status IN ('new','preparing','ready') OR correction_pending=true) ORDER BY correction_pending DESC,created_at,id LIMIT :limit OFFSET :offset",{...base(req),limit,offset},t);
    const [counts]=await select("SELECT count(*) FILTER(WHERE status='new' AND created_at<=now()-interval '2 minutes')::int AS overdue_count FROM pos_kitchen_tickets WHERE merchant_id=:merchant",base(req),t);
    return {tickets,page,limit,...counts};
@@ -36,7 +37,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
   const ticket=id(req.params.id),revision=req.body?.revision,status=req.body?.status;
   if(!Number.isSafeInteger(revision)||revision<1||!Object.values(transitions).includes(status))throw fail(422);
   const result=await tx(req,async t=>{
-   const current=await active(req,t),args={...base(req),ticket,revision,status};
+   const current=await kitchenActor(req,t),args={...base(req),ticket,revision,status};
    const [old]=await select("SELECT "+fields+" FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND id=:ticket FOR UPDATE",args,t);
    if(!old)throw fail(404);
    if(old.correction_pending||old.revision!==revision||transitions[old.status]!==status)throw fail(409);
@@ -48,7 +49,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,audit})=>{
   const ticket=id(req.params.id),revision=req.body?.revision;
   if(!Number.isSafeInteger(revision)||revision<1)throw fail(422);
   const result=await tx(req,async t=>{
-   const current=await active(req,t),args={...base(req),ticket,revision};
+   const current=await kitchenActor(req,t),args={...base(req),ticket,revision};
    const [old]=await select('SELECT '+fields+' FROM pos_kitchen_tickets WHERE merchant_id=:merchant AND id=:ticket FOR UPDATE',args,t);
    if(!old)throw fail(404);
    if(!old.correction_pending||old.revision!==revision)throw fail(409);

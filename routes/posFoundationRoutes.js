@@ -12,7 +12,15 @@ module.exports=express=>{
   const router=express.Router();
   router.use((req,res,next)=>enabled()?next():next({status:404}));
   router.post('/gateway/qris/webhook',pos.qris.webhook);
-  router.use(authenticateJWT,authorize(roles),tenant.requireActiveTenant,tenant.merchantHeader);
+  router.use(authenticateJWT,authorize([...roles,'Store Staff']),tenant.requireActiveTenant,tenant.merchantHeader);
+  // Staff have only the explicitly registered kitchen endpoints. Manager/owner compatibility remains below.
+  router.get('/kitchen/access',authorize(['Store Staff']),pos.kitchenAccess.me);
+  router.get('/kitchen/tickets',pos.kitchen.list);
+  router.post('/kitchen/tickets/:id/status',pos.kitchen.advance);
+  router.post('/kitchen/tickets/:id/acknowledge-correction',pos.kitchen.acknowledge);
+  router.use(authorize(roles));
+  router.get('/kitchen/staff',pos.kitchenAccess.list);
+  router.put('/kitchen/staff/:userId',manageLimit,pos.kitchenAccess.change);
   router.get('/terminals',pos.listTerminals);
   router.post('/terminals',manageLimit,pos.createTerminal);
   router.delete('/terminals/:id',manageLimit,pos.revokeTerminal);
@@ -65,9 +73,6 @@ module.exports=express=>{
   router.post('/gateway/qris/:attemptId/release',pinSession,pinBranch,pos.qris.managerRelease);
   router.post('/gateway/qris/:attemptId/accept-late-settlement',pinSession,pinBranch,pos.qris.managerAcceptLate);
   router.post('/orders/:id/kitchen/confirm',pos.kitchen.confirm);
-  router.get('/kitchen/tickets',pos.kitchen.list);
-  router.post('/kitchen/tickets/:id/status',pos.kitchen.advance);
-  router.post('/kitchen/tickets/:id/acknowledge-correction',pos.kitchen.acknowledge);
   router.get('/print-jobs',pos.printing.list);
   router.get('/print-jobs/:id',pos.printing.detail);
   router.post('/print-jobs/:id/attempts',pos.printing.claim);

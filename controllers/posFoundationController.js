@@ -75,6 +75,7 @@ const setPin=handle(async(req,res)=>{
     if(managed.roles[0].role_name!=='Store Staff')throw fail(404);
     await staffIsActive(req,userId,t);
     const args={...base(req),user:userId,id:randomUUID(),...secret};
+    const [kitchen]=await select('SELECT user_id FROM pos_kitchen_staff WHERE merchant_id=:merchant AND user_id=:user AND active=true',args,t);if(kitchen)throw fail(409);
     const [busy]=await select(`SELECT id FROM pos_shifts WHERE cashier_user_id=:user AND status IN ${activeStatuses}`,args,t);
     if(busy)throw fail(409);
     // A lookup collision within this branch must not reset another cashier.
@@ -94,6 +95,7 @@ const openShift=handle(async(req,res)=>{
     const [cashier]=await select('SELECT id,user_id,pin_hash FROM pos_cashiers WHERE merchant_id=:merchant AND pin_lookup_hash=:lookup AND active=true FOR UPDATE',args,t);
     if(!cashier||!await verifyPin(req.merchantId,pin,cashier.pin_hash))throw fail(401);
     await staffIsActive(req,cashier.user_id,t);
+    const [kitchen]=await select('SELECT user_id FROM pos_kitchen_staff WHERE merchant_id=:merchant AND user_id=:user AND active=true',{...args,user:cashier.user_id},t);if(kitchen)throw fail(409);
     const [busy]=await select(`SELECT id FROM pos_shifts WHERE (terminal_id=:terminal OR cashier_user_id=:user) AND status IN ${activeStatuses}`,{...args,user:cashier.user_id},t);
     if(busy)throw fail(409);
     await exec('INSERT INTO pos_branch_settings (merchant_id) VALUES (:merchant) ON CONFLICT DO NOTHING',args,t);
@@ -323,11 +325,12 @@ const recoveryCandidates=handle(async(req,res)=>{
 const orderDrafts=require('./posOrderDraftController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const refundOps=require('./posRefundController')({tx,select,base,handle,id,clean,audit,staffIsActive});
 const qris=require('./posQrisController')({tx,terminal,shift,select,exec,base,handle,id,clean,audit});
-const kitchen=require('./posKitchenController')({tx,terminal,shift,select,base,handle,id,audit});
+const kitchenAccess=require('./posKitchenAccessController')({tx,select,base,handle,id,audit,staffIsActive,findManagedUser});
+const kitchen=require('./posKitchenController')({tx,terminal,shift,select,base,handle,id,audit,assertKitchen:kitchenAccess.assertKitchen});
 const printing=require('./posPrintController')({tx,terminal,shift,select,base,handle,id,clean,audit});
 const handover=require('./posHandoverController')({tx,terminal,shift,select,base,handle,id,audit});
 const dailyClosing=require('./posDailyClosingController')({tx,select,exec,base,handle,clean,audit});
 const paymentChannels=require('./posPaymentChannelsController')({tx,select,base,handle,id,clean,audit});
 const shiftPaymentReview=require('./posShiftPaymentReviewController')({tx,terminal,shift,select,base,handle});
 const voidOps=require('./posVoidController')({tx,select,base,handle,id,clean,audit});
-module.exports={voidOps,shiftPaymentReview,closingChannels,paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
+module.exports={kitchenAccess,voidOps,shiftPaymentReview,closingChannels,paymentChannels,kitchen,dailyClosing,handover,printing,qris,refundOps,orderDrafts,closedSnapshot,recoveryCandidates,listTerminals,createTerminal,revokeTerminal,setPin,openShift,currentShift,cashMovement,beginClosing,reviseClosing,closingDetail,closeShift,setManagerPin,recoverShift};
