@@ -583,3 +583,25 @@ test('manager line void updates unstarted kitchen ticket and preserves payment a
  const queue=(await useTerminal(f,'get','/kitchen/tickets')).body.data.tickets;expect(queue).toHaveLength(1);expect(queue[0]).toMatchObject({status:'new',snapshot:{products:[{name:'Drink A',qty:1}]}});expect(queue[0].notice).toContain('Drink B');
  const [audit]=await db.sequelize.query('SELECT before_snapshot,after_snapshot FROM pos_order_voids WHERE id=:id',{replacements:{id:approval.idempotency_id},type:db.Sequelize.QueryTypes.SELECT});expect(audit.before_snapshot.products).toHaveLength(2);expect(audit.after_snapshot.products).toHaveLength(1);
 });
+
+test('quantity void records exact excess cash refund with original receipts intact',async()=>{
+ const f=await openedFixture();
+ const category=await db.category.create({merchant_id:f.merchant.id,name:'Quantity fixture',unique_id:randomUUID()});
+ const product=await db.product.create({category_id:category.id,name:'Drink',price:30000});
+ const body={idempotency_id:randomUUID(),customer_name:'Quantity guest',order_type:'takeaway',products:[{id:product.id,qty:3,addons:[]}]};
+ const q=await useTerminal(f,'post','/orders/quote').send(body);
+ expect((await useTerminal(f,'post','/orders').send({...body,quote_hash:q.body.data.quote_hash})).status).toBe(201);
+ const path='/orders/'+body.idempotency_id;
+ expect((await useTerminal(f,'post',path+'/kitchen/confirm').send({revision:1})).status).toBe(201);
+ const pay=await useTerminal(f,'post',path+'/payments').send({idempotency_id:randomUUID(),revision:1,mode:'manual_qa',confirmed:true,method:'cash',tendered:80000});expect(pay.status).toBe(201);
+ expect((await auth(f,'put','/manager/pin',f.managerToken).send({pin:'456789',password})).status).toBe(200);
+ const approval={idempotency_id:randomUUID(),kind:'line',line_index:0,quantity:2,revision:2,refund_cash:50000,manager_pin:'456789',reason:'Customer reduced quantity; cash refund QA',confirmed:true};
+ const voidLine=body=>auth(f,'post',path+'/voids',f.managerToken).send(body);
+ expect((await voidLine({...approval,refund_cash:49000})).status).toBe(422);
+ const result=await voidLine(approval);expect(result.status).toBe(201);expect(result.body.data).toMatchObject({status:'paid',previous_total:90000,total:30000,paid:80000,refund_amount:50000,net_paid:30000,remaining:0});
+ expect((await voidLine(approval)).status).toBe(200);
+ const after=await useTerminal(f,'get',path+'/payments');expect(after.status).toBe(200);expect(after.body.data).toMatchObject({total:30000,paid:80000,refunded:50000,net_paid:30000,remaining:0});expect(after.body.data.payments).toEqual(pay.body.data.payments);
+ const queue=(await useTerminal(f,'get','/kitchen/tickets')).body.data.tickets;expect(queue[0].snapshot.products).toMatchObject([{name:'Drink',qty:1}]);
+ const [print]=await db.sequelize.query("SELECT snapshot FROM pos_print_jobs WHERE order_id=:order AND kind='paid_receipt'",{replacements:{order:body.idempotency_id},type:db.Sequelize.QueryTypes.SELECT});expect(print.snapshot).toMatchObject({total:30000,item_void_refund_total:50000});
+ const closing=await useTerminal(f,'post','/shifts/closing').send({actual_cash:230000});expect(closing.status).toBe(201);expect(closing.body.data).toMatchObject({expected:{cash:230000},canFinalize:true});
+});

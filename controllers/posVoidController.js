@@ -6,6 +6,7 @@ const {pinFormat,rupiah}=require('../utils/posFoundation');
 const {pagination}=require('../utils/cashierPagination');
 const {orderTotals}=require('../utils/cashierMoney');
 const {enqueuePaidDocuments}=require('../utils/posPrintDocuments');
+const {splitLine}=require('../utils/posVoidQuantity');
 const projection=p=>({name:p.name,qty:p.qty,addons:p.addons.map(a=>({name:a.name,qty:a.qty}))});
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 module.exports=({tx,select,base,handle,id,clean,audit})=>{
@@ -46,9 +47,9 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
   });res.sendSuccess(result,'Void detail');
  });
  const record=handle(async(req,res)=>{
-  const order=id(req.params.id),operation=id(req.body?.idempotency_id),kind=req.body?.kind,revision=req.body?.revision,line=req.body?.line_index,pin=req.body?.manager_pin,reason=clean(req.body?.reason,500);
-  if(!['line','cancel'].includes(kind)||!Number.isSafeInteger(revision)||revision<1||!pinFormat(pin)||req.body?.confirmed!==true||(kind==='line'&&(!Number.isSafeInteger(line)||line<0))||(kind==='cancel'&&line!==undefined))throw fail(422);
-  const requestHash=hash({kind,revision,line,reason});
+  const order=id(req.params.id),operation=id(req.body?.idempotency_id),kind=req.body?.kind,revision=req.body?.revision,line=req.body?.line_index,qty=req.body?.quantity,refundCash=req.body?.refund_cash,pin=req.body?.manager_pin,reason=clean(req.body?.reason,500);
+  if(!['line','cancel'].includes(kind)||!Number.isSafeInteger(revision)||revision<1||!pinFormat(pin)||req.body?.confirmed!==true||(kind==='line'&&(!Number.isSafeInteger(line)||line<0))||(kind==='cancel'&&(line!==undefined||qty!==undefined))||(qty!==undefined&&(!Number.isSafeInteger(qty)||qty<1))||(refundCash!==undefined&&(!Number.isSafeInteger(refundCash)||refundCash<0)))throw fail(422);
+  const requestHash=hash({kind,revision,line,quantity:qty,refund_cash:refundCash,reason});
   const result=await tx(req,async t=>{
    const row=await read(req,order,t);
    const [manager]=await select('SELECT pin_hash FROM pos_manager_pins WHERE merchant_id=:merchant AND user_id=:actor',base(req),t);
@@ -60,16 +61,28 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
    const c=await context(req,row,t);
    if(c.blocked)throw fail(409);
    const products=row.snapshot.products;
-   if(!Array.isArray(products)||!products.length||(kind==='line'&&(line>=products.length||products.length===1)))throw fail(422);
-   const removed=kind==='cancel'?products:[products[line]];
-   const nextProducts=kind==='cancel'?[]:products.filter((_,i)=>i!==line);
+   if(!Array.isArray(products)||!products.length||(kind==='line'&&line>=products.length))throw fail(422);
+   const split=kind==='line'?splitLine(products[line],qty??products[line].qty):null;
+   const removed=kind==='cancel'?products:[split.removed];
+   const nextProducts=kind==='cancel'?[]:products.flatMap((p,i)=>i!==line?[p]:split.remaining?[split.remaining]:[]);
+   if(kind==='line'&&!nextProducts.length)throw fail(422);
    const totals=orderTotals(nextProducts,row.snapshot.taxes);
-   if(totals.total<c.paid||(kind==='cancel'&&c.paid!==0)||(kind==='line'&&!totals.total))throw fail(409);
+   const excess=Math.max(0,c.paid-totals.total);
+   if((kind==='cancel'&&c.paid!==0)||(kind==='line'&&!totals.total))throw fail(409);
+   if((refundCash??0)!==excess)throw fail(422);
+   if(excess){
+    const payments=await select("SELECT id,method,mode,amount FROM pos_payments WHERE merchant_id=:merchant AND order_id=:order AND shift_id=:shift ORDER BY created_at,id FOR UPDATE",args,t);
+    if(payments.some(p=>p.method!=='cash'||p.mode!=='manual_qa')||payments.reduce((n,p)=>n+Number(p.amount),0)!==c.paid)throw fail(409);
+    const [operationRow]=await select("INSERT INTO pos_refund_operations(id,merchant_id,order_id,shift_id,manager_user_id,kind,reason,request_hash,order_revision) VALUES(:operation,:merchant,:order,:shift,:actor,'refund',:reason,:hash,:revision) ON CONFLICT DO NOTHING RETURNING id",{...args,hash:requestHash},t);if(!operationRow)throw fail(409);
+    let remaining=excess;
+    for(const payment of payments){if(!remaining)break;const amount=Math.min(remaining,Number(payment.amount));const [saved]=await select("INSERT INTO pos_refunds(id,merchant_id,order_id,shift_id,operation_id,payment_id,method,amount,reference) VALUES(:id,:merchant,:order,:shift,:operation,:payment,'cash',:amount,NULL) RETURNING id",{...args,id:randomUUID(),payment:payment.id,amount},t);if(!saved)throw fail(409);remaining-=amount;}
+    if(remaining)throw fail(409);
+   }
    const selected=kind==='cancel'?c.tickets:c.tickets.length?[c.allLines[line].ticket]:[];
    if(selected.some(ticket=>ticket.status!=='new'))throw fail(409);
    const kitchenChanges=[];
    for(const ticket of selected){
-    const next=kind==='cancel'?[]:ticket.snapshot.products.filter((_,i)=>i!==c.allLines[line].index);
+    const next=kind==='cancel'?[]:ticket.snapshot.products.flatMap((p,i)=>i!==c.allLines[line].index?[p]:split.remaining?[projection(split.remaining)]:[]);
     const status=next.length?'new':'cancelled';
     // Preserve original cancelled ticket content; partial reductions are recorded in the immutable void operation.
     const snapshot=next.length?{...ticket.snapshot,products:next}:ticket.snapshot;
@@ -77,15 +90,15 @@ module.exports=({tx,select,base,handle,id,clean,audit})=>{
     if(!updated)throw fail(409);
     kitchenChanges.push({ticket_id:ticket.id,before:ticket.snapshot,after:snapshot,status,revision:updated.revision});
    }
-   const newStatus=kind==='cancel'?'cancelled':totals.total===c.paid?'paid':'pending';
-   const snapshot=kind==='cancel'?row.snapshot:{...row.snapshot,...totals,products:nextProducts};
+   const newStatus=kind==='cancel'?'cancelled':totals.total===c.paid-excess?'paid':'pending';
+   const snapshot=kind==='cancel'?row.snapshot:{...row.snapshot,...totals,products:nextProducts,...(excess?{item_void_refund_total:excess}:{})};
    const [updated]=await select("UPDATE pos_order_drafts SET status=:status,snapshot=CAST(:snapshot AS jsonb),cancelled_reason=:cancelReason,paid_at=CASE WHEN :status = 'paid' THEN now() ELSE NULL END,revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND id=:order AND revision=:revision RETURNING id,status,revision",{...args,status:newStatus,snapshot:JSON.stringify(snapshot),cancelReason:kind==='cancel'?reason:null},t);
    if(!updated)throw fail(409);
    if(newStatus==='paid')await enqueuePaidDocuments(select,args,t);
-   const result={operation_id:operation,order_id:row.id,status:newStatus,revision:updated.revision,previous_total:Number(row.snapshot.total),total:totals.total,paid:c.paid,remaining:totals.total-c.paid,removed,kitchen_changes:kitchenChanges.map(({ticket_id,status,revision})=>({ticket_id,status,revision}))};
+   const result={operation_id:operation,order_id:row.id,status:newStatus,revision:updated.revision,previous_total:Number(row.snapshot.total),total:totals.total,paid:c.paid,refund_amount:excess,net_paid:c.paid-excess,remaining:totals.total-c.paid+excess,removed,kitchen_changes:kitchenChanges.map(({ticket_id,status,revision})=>({ticket_id,status,revision}))};
    const [saved]=await select("INSERT INTO pos_order_voids(id,merchant_id,order_id,shift_id,manager_user_id,kind,order_revision,reason,request_hash,before_snapshot,after_snapshot,kitchen_changes,result) VALUES(:operation,:merchant,:order,:shift,:actor,:kind,:revision,:reason,:hash,CAST(:before AS jsonb),CAST(:after AS jsonb),CAST(:changes AS jsonb),CAST(:result AS jsonb)) ON CONFLICT DO NOTHING RETURNING id",{...args,hash:requestHash,before:JSON.stringify(row.snapshot),after:JSON.stringify(snapshot),changes:JSON.stringify(kitchenChanges),result:JSON.stringify(result)},t);
    if(!saved)throw fail(409);
-   await audit(req,'order.manager_'+(kind==='cancel'?'cancelled':'line_voided'),{operation_id:operation,order_id:order,revision:updated.revision,reason,removed,previous_total:result.previous_total,total:result.total,kitchen_changes:result.kitchen_changes},t,row.shift_id);
+   await audit(req,'order.manager_'+(kind==='cancel'?'cancelled':'line_voided'),{operation_id:operation,order_id:order,revision:updated.revision,reason,removed,previous_total:result.previous_total,total:result.total,refund_amount:excess,kitchen_changes:result.kitchen_changes},t,row.shift_id);
    return {created:true,result};
   });res.sendSuccess(result.result,'Manager void recorded',result.created?201:200);
  });
