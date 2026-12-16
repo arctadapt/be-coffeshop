@@ -104,11 +104,17 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const [row]=await select('SELECT '+fields+' FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order FOR UPDATE',{...scope(req,current),order:orderId},t);
   if(!row)throw fail(404);return row;
  }
+ // Merchant transaction lock serializes bill creation, edits and table availability.
+ async function assertTableFree(req,body,order,t){
+  if(!body.table_id)return;
+  const [occupied]=await select("SELECT id FROM pos_order_drafts WHERE merchant_id=:merchant AND status='pending' AND snapshot->'table'->>'id'=:table AND id<>:order LIMIT 1",{...base(req),table:body.table_id,order},t);
+  if(occupied)throw fail(409);
+ }
  const tables=handle(async(req,res)=>{
   const result=await tx(req,async t=>{
    await active(req,t);
    const {page,limit,offset}=pagination(req.query);
-   const rows=await select('SELECT id,label FROM dining_tables WHERE merchant_id=:merchant AND active=true ORDER BY label,id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t);
+   const rows=await select('SELECT d.id,d.label,EXISTS(SELECT 1 FROM pos_order_drafts o WHERE o.merchant_id=d.merchant_id AND o.status=\'pending\' AND o.snapshot->\'table\'->>\'id\'=d.id::text) AS occupied FROM dining_tables d WHERE d.merchant_id=:merchant AND d.active=true ORDER BY d.label,d.id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t);
    return {page,limit,tables:rows};
   });res.sendSuccess(result,'Active POS dining tables');
  });
@@ -126,7 +132,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
  const list=handle(async(req,res)=>{
   const result=await tx(req,async t=>{
    const current=await active(req,t);const {page,limit,offset}=pagination(req.query);
-   const orders=await select('SELECT '+fields+" FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND status='pending' ORDER BY created_at DESC,id LIMIT :limit OFFSET :offset",{...scope(req,current),limit,offset},t);
+   const orders=await select('SELECT '+fields+",COALESCE((SELECT SUM(p.amount) FROM pos_payments p WHERE p.merchant_id=pos_order_drafts.merchant_id AND p.order_id=pos_order_drafts.id),0)::text AS payment_received FROM pos_order_drafts WHERE merchant_id=:merchant AND service_shift_id=:shift AND status='pending' ORDER BY created_at DESC,id LIMIT :limit OFFSET :offset",{...scope(req,current),limit,offset},t);
    return {page,limit,orders};
   });res.sendSuccess(result,'Pending POS orders');
  });
@@ -139,6 +145,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    if(existing){if(existing.initial_request_hash!==hash)throw fail(409);delete existing.initial_request_hash;const summary=await paymentSummary(existing,await paymentRows(req,existing.id,t),req,t);return {row:{...summary.order,payment_received:summary.paid},created:false};}
    const snapshot=await priced(body,req,t);
    assertQuote(req,current,body,snapshot);
+   await assertTableFree(req,body,order,t);
    const [row]=await select('INSERT INTO pos_order_drafts(id,merchant_id,shift_id,service_shift_id,cashier_user_id,customer_name,order_type,initial_request_hash,snapshot) VALUES(:order,:merchant,:shift,:shift,:cashier,:customer,:type,:hash,CAST(:snapshot AS jsonb)) ON CONFLICT DO NOTHING RETURNING '+fields,{...args,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
    if(!row)throw fail(409);
    await audit(req,'order.draft_created',{order_id:row.id,revision:row.revision,cashier_user_id:current.cashier_user_id},t,current.id);
@@ -154,6 +161,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
    await assertUnpaid(req,order,t);
    const snapshot=await priced(body,req,t);
    assertQuote(req,current,body,snapshot);
+   await assertTableFree(req,body,order,t);
    const [row]=await select('UPDATE pos_order_drafts SET customer_name=:customer,order_type=:type,snapshot=CAST(:snapshot AS jsonb),revision=revision+1,updated_at=now() WHERE merchant_id=:merchant AND service_shift_id=:shift AND id=:order RETURNING '+fields,{...scope(req,current),order,customer:body.customer_name,type:body.order_type,snapshot:JSON.stringify(snapshot)},t);
    await audit(req,'order.draft_updated',{order_id:row.id,revision:row.revision,cashier_user_id:current.cashier_user_id},t,current.id);
    return row;
