@@ -133,7 +133,7 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
  await product.update({price:25000});
  const created=await useTerminal(f,'post','/orders').send(body);expect(created.status).toBe(201);
- expect(created.body.data).toMatchObject({id:orderId,shift_id:f.shift.id,status:'pending',revision:1,snapshot:{table,subtotal:60000,total_tax:6000,total:66000}});
+ expect(created.body.data).toMatchObject({id:orderId,shift_id:f.shift.id,status:'pending',revision:1,snapshot:{table:{id:table.id,label:table.label},subtotal:60000,total_tax:6000,total:66000}});
  expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(200);
  expect((await useTerminal(f,'post','/orders').send({...body,order_type:'takeaway',table_id:undefined})).status).toBe(409);
  expect((await useTerminal(other,'get','/orders/'+orderId)).status).toBe(404);
@@ -200,7 +200,7 @@ test('manual QA split payment locks the order, records net receipts and reconcil
  const concurrent=await Promise.all([pay(cash),pay({...cash,idempotency_id:randomUUID()})]);
  expect(concurrent.map(r=>r.status).sort()).toEqual([201,409]);
  const final=concurrent.find(r=>r.status===201).body.data;
- expect(final).toMatchObject({total:100000,paid:100000,remaining:0,order:{status:'paid',revision:6,snapshot:{table}}});
+ expect(final).toMatchObject({total:100000,paid:100000,remaining:0,order:{status:'paid',revision:6,snapshot:{table:{id:table.id,label:table.label}}}});
  expect(final.payments.find(p=>p.method==='cash')).toMatchObject({amount:'50000',tendered:'60000',change_amount:'10000',shift_id:f.shift.id});
  expect((await useTerminal(f,'get','/orders')).body.data.orders).toEqual([]);
  const occupiedTable=(await useTerminal(f,'get','/tables')).body.data.tables[0];
@@ -399,11 +399,11 @@ test('table move and merge preserve partial payment identity and reject stale or
  const move={revision:paid.order.revision,table_id:c.id,table_revision:0};
  expect((await useTerminal(f,'post',path+'/move-table').send({...move,table_id:foreign.id})).status).toBe(404);
  expect((await useTerminal(f,'post',path+'/move-table').send({...move,table_id:b.id})).status).toBe(409);
- const moved=await useTerminal(f,'post',path+'/move-table').send(move);expect(moved.status).toBe(200);expect(moved.body.data).toMatchObject({id:first.id,payment_received:10000,snapshot:{table:c,total:50000}});
+ const moved=await useTerminal(f,'post',path+'/move-table').send(move);expect(moved.status).toBe(200);expect(moved.body.data).toMatchObject({id:first.id,payment_received:10000,snapshot:{table:{id:c.id,label:c.label},total:50000}});
  expect((await useTerminal(f,'post',path+'/move-table').send(move)).status).toBe(409);
  const merge={revision:moved.body.data.revision,target_order_id:second.id,target_revision:second.revision};
  const merged=await useTerminal(f,'post',path+'/merge-table').send(merge);expect(merged.status).toBe(200);
- expect(merged.body.data).toMatchObject({absorbed_order_id:second.id,order:{id:first.id,payment_received:10000,snapshot:{table:b,total:100000}}});
+ expect(merged.body.data).toMatchObject({absorbed_order_id:second.id,order:{id:first.id,payment_received:10000,snapshot:{table:{id:b.id,label:b.label},total:100000}}});
  const archive=(await useTerminal(f,'get','/orders/'+second.id)).body.data;expect(archive).toMatchObject({status:'cancelled',snapshot:{merged_into:first.id,total:50000}});
  const summary=(await useTerminal(f,'get',path+'/payments')).body.data;expect(summary.payments).toEqual(paid.payments);expect(summary.remaining).toBe(90000);
  const third=await order(c),p3=await pay(third);
