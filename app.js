@@ -22,7 +22,7 @@ app.use(responseMiddleware);
 /* Dedicated public customer sandbox: never expose copied staff/auth endpoints. */
 app.use((req,res,next)=>{
  if(process.env.CUSTOMER_SANDBOX_PUBLIC_ONLY!=='true')return next();
- const menu=/^\/v1\/menu\/(categories|products(?:\/[^/]+)?|tables\/[^/]+|demo\/tables\/[^/]+|tables\/[^/]+\/qris\/[^/]+)$/.test(req.path);
+ const menu=/^\/v1\/menu\/(best-sellers|categories|products(?:\/[^/]+)?|tables\/[^/]+|demo\/tables\/[^/]+|tables\/[^/]+\/qris\/[^/]+)$/.test(req.path);
  const payment=/^\/v1\/menu\/tables\/[^/]+\/(quote|qris)$/.test(req.path);
  if((['GET','HEAD'].includes(req.method)&&(menu||req.path==='/health'||/^\/uploads\/[^/]+$/.test(req.path)))||(req.method==='POST'&&payment))return next();
  return next({status:404});
