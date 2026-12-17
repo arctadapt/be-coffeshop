@@ -9,6 +9,7 @@ module.exports = express => {
   const routes = express.Router();
   routes.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   routes.use(menu.publicMerchant);
+  routes.get('/demo/tables/:number', statusLimit, customerQris.demoTable);
   routes.get('/tables/:token', tables.resolve);
   routes.post('/tables/:token/quote', checkout.quote);
   routes.post('/tables/:token/qris', createLimit, customerQris.create);
