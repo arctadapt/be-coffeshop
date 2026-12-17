@@ -9,7 +9,9 @@ const statusLimit=rateLimit({name:'customer-qris-status',max:40,windowSeconds:60
 module.exports = express => {
   const routes = express.Router();
   routes.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+  routes.put('/best-sellers', rateLimit({name:'menu-best-seller-editor',max:12,windowSeconds:900}), bestSellers.authorizeEditor, bestSellers.save);
   routes.use(menu.publicMerchant);
+  routes.get('/best-sellers', bestSellers.list);
   routes.get('/demo/tables/:number', statusLimit, customerQris.demoTable);
   routes.get('/tables/:token', tables.resolve);
   routes.post('/tables/:token/quote', checkout.quote);
