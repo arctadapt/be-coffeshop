@@ -24,7 +24,7 @@ app.use((req,res,next)=>{
  if(process.env.CUSTOMER_SANDBOX_PUBLIC_ONLY!=='true')return next();
  const menu=/^\/v1\/menu\/(best-sellers|categories|products(?:\/[^/]+)?|tables\/[^/]+|demo\/tables\/[^/]+|tables\/[^/]+\/qris\/[^/]+)$/.test(req.path);
  const payment=/^\/v1\/menu\/tables\/[^/]+\/(quote|qris)$/.test(req.path);
- if((['GET','HEAD'].includes(req.method)&&(menu||req.path==='/health'||/^\/uploads\/[^/]+$/.test(req.path)))||(req.method==='POST'&&payment))return next();
+ if((['GET','HEAD'].includes(req.method)&&(menu||req.path==='/health'||/^\/uploads\/[^/]+$/.test(req.path)))||(req.method==='POST'&&payment)||(req.method==='PUT'&&req.path==='/v1/menu/best-sellers'))return next();
  return next({status:404});
 });
 app.use((req, res, next) => {
