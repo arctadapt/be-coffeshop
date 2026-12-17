@@ -12,6 +12,7 @@ module.exports = express => {
   routes.put('/best-sellers', rateLimit({name:'menu-best-seller-editor',max:12,windowSeconds:900}), bestSellers.authorizeEditor, bestSellers.save);
   routes.use(menu.publicMerchant);
   routes.get('/best-sellers', bestSellers.list);
+  routes.put('/demo/best-sellers/:scope', rateLimit({name:'demo-best-sellers',max:30,windowSeconds:900}),bestSellers.saveDemo);
   routes.get('/demo/tables/:number', statusLimit, customerQris.demoTable);
   routes.get('/tables/:token', tables.resolve);
   routes.post('/tables/:token/quote', checkout.quote);
