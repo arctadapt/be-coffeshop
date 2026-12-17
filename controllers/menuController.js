@@ -47,4 +47,4 @@ async function detail(req, res, next) {
     return res.sendSuccess(data, 'Menu product fetched');
   } catch (error) { next(error); }
 }
-module.exports = { publicMerchant, categories, products, detail };
+module.exports = { publicMerchant, categories, products, detail, productQuery };
