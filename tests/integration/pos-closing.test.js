@@ -44,8 +44,8 @@ async function openedFixture(){
  return f;
 }
 async function diningTable(f,label='Meja 01',active=true){
- const table={id:randomUUID(),label};
- await db.sequelize.query('INSERT INTO dining_tables(id,merchant_id,label,qr_token,active) VALUES(:id,:merchant,:label,:token,:active)',{replacements:{...table,merchant:f.merchant.id,token:randomUUID(),active}});
+ const table={id:randomUUID(),label,qr_token:randomUUID()};
+ await db.sequelize.query('INSERT INTO dining_tables(id,merchant_id,label,qr_token,active) VALUES(:id,:merchant,:label,:token,:active)',{replacements:{...table,merchant:f.merchant.id,token:table.qr_token,active}});
  return table;
 }
 async function ledger(f,method,kind,amount){
@@ -125,7 +125,7 @@ test('shift-bound draft orders use server pricing, revision and idempotency; pen
  expect((await useTerminal(other,'post','/orders').send({...body,idempotency_id:randomUUID(),table_id:foreignTable.id})).status).toBe(404);
  for(const table_id of [undefined,foreignTable.id,inactiveTable.id])expect((await useTerminal(f,'post','/orders/quote').send({...body,table_id})).status).toBe(422);
  const quote=await useTerminal(f,'post','/orders/quote').send(body);expect(quote.status).toBe(200);
- expect(quote.body.data.snapshot.total).toBe(66000);expect(quote.body.data.snapshot.table).toEqual(table);
+ expect(quote.body.data.snapshot.total).toBe(66000);expect(quote.body.data.snapshot.table).toEqual({id:table.id,label:table.label});
  expect((await useTerminal(f,'post','/orders').send(body)).status).toBe(409);
  body.quote_hash=quote.body.data.quote_hash;
  await product.update({price:26000});
