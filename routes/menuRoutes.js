@@ -1,4 +1,5 @@
 const menu = require('../controllers/menuController');
+const bestSellers = require('../controllers/menuBestSellerController');
 const tables = require('../controllers/diningTableController');
 const checkout = require('../controllers/tableQuoteController');
 const customerQris = require('../controllers/customerQrisController');
