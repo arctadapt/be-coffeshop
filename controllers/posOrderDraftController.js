@@ -141,7 +141,7 @@ module.exports=({tx,terminal,shift,select,base,handle,id,clean,audit})=>{
   const result=await tx(req,async t=>{
    await active(req,t);
    const {page,limit,offset}=pagination(req.query);
-   const rows=await select('SELECT d.id,d.label,(d.occupied_at IS NOT NULL) AS occupied,d.occupancy_revision,EXISTS(SELECT 1 FROM pos_order_drafts o WHERE o.merchant_id=d.merchant_id AND o.status=\'pending\' AND o.snapshot->\'table\'->>\'id\'=d.id::text) AS open_bill FROM dining_tables d WHERE d.merchant_id=:merchant AND d.active=true ORDER BY d.label,d.id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t);
+   const rows=await select('SELECT d.id,d.label,d.qr_token,(d.occupied_at IS NOT NULL) AS occupied,d.occupancy_revision,EXISTS(SELECT 1 FROM pos_order_drafts o WHERE o.merchant_id=d.merchant_id AND o.status=\'pending\' AND o.snapshot->\'table\'->>\'id\'=d.id::text) AS open_bill FROM dining_tables d WHERE d.merchant_id=:merchant AND d.active=true ORDER BY d.label,d.id LIMIT :limit OFFSET :offset',{...base(req),limit,offset},t);
    return {page,limit,tables:rows};
   });res.sendSuccess(result,'Active POS dining tables');
  });
