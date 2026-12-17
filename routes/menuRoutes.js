@@ -1,12 +1,18 @@
 const menu = require('../controllers/menuController');
 const tables = require('../controllers/diningTableController');
 const checkout = require('../controllers/tableQuoteController');
+const customerQris = require('../controllers/customerQrisController');
+const {rateLimit} = require('../middleware/rateLimitMiddleware');
+const createLimit=rateLimit({name:'customer-qris-create',max:10,windowSeconds:600});
+const statusLimit=rateLimit({name:'customer-qris-status',max:40,windowSeconds:60});
 module.exports = express => {
   const routes = express.Router();
   routes.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
   routes.use(menu.publicMerchant);
   routes.get('/tables/:token', tables.resolve);
   routes.post('/tables/:token/quote', checkout.quote);
+  routes.post('/tables/:token/qris', createLimit, customerQris.create);
+  routes.get('/tables/:token/qris/:id', statusLimit, customerQris.check);
   routes.get('/categories', menu.categories);
   routes.get('/products', menu.products);
   routes.get('/products/:id', menu.detail);
