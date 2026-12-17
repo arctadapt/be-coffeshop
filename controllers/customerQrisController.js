@@ -32,7 +32,7 @@ async function record(initial,remote,state,url){
 const create=handle(async(req,res)=>{
  const merchant=req.publicMerchantId,id=req.body?.idempotency_id;
  gateway.guard(merchant);
- if(!UUID.test(id||'')||req.body?.payment_method!=='qris'||!Number.isSafeInteger(req.body?.expected_total)||req.body.expected_total<1)throw {status:422};
+ if(typeof id!=='string'||!UUID.test(id)||req.body?.payment_method!=='qris'||!Number.isSafeInteger(req.body?.expected_total)||req.body.expected_total<1)throw {status:422};
  const items=normalize(req.body?.lines);
  const hash=createHash('sha256').update(JSON.stringify([items,req.body.expected_total])).digest('hex');
  const reservation=await db.sequelize.transaction({isolationLevel:Transaction.ISOLATION_LEVELS.READ_COMMITTED},async t=>{
@@ -62,4 +62,13 @@ const check=handle(async(req,res)=>{
  const updated=await record(row,verified.remote,verified.state,null);
  return res.sendSuccess(output(updated),'Verified sandbox payment status');
 });
-module.exports={create,check};
+// Explicitly opted-in sandbox/demo aliases only; never resolve production table labels.
+const demoTable=handle(async(req,res)=>{
+ const merchant=req.publicMerchantId,number=req.params.number;
+ gateway.guard(merchant);
+ if(process.env.CUSTOMER_QRIS_SANDBOX_DEMO_LINKS!=='true'||!/^0[1-8]$/.test(number))throw denied();
+ const [row]=await select('SELECT qr_token FROM dining_tables WHERE merchant_id=:merchant AND label=:label AND active=true',{merchant,label:'Meja '+number});
+ if(!row)throw denied();
+ return res.sendSuccess({token:row.qr_token},'Sandbox demo table');
+});
+module.exports={create,check,demoTable};
