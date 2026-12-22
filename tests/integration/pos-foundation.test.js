@@ -33,6 +33,9 @@ const terminalAuth=(f,method,suffix,terminal,token=f.token)=>auth(f,method,suffi
 const oldFlag=process.env.POS_FOUNDATION_ENABLED,oldPepper=process.env.POS_PIN_PEPPER;
 let a,b;
 beforeAll(async()=>{
+  // Isolate fixture requests from earlier suites; production rate limiting is unchanged.
+  require('../setup/guard').assertTestDatabase();
+  await db.sequelize.query('TRUNCATE TABLE request_rate_limits');
   process.env.POS_FOUNDATION_ENABLED='true';
   process.env.POS_PIN_PEPPER='fixture-only-pepper-never-used-in-prod';
   a=await fixture();b=await fixture();

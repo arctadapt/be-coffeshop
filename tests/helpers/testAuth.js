@@ -8,7 +8,7 @@ self.testAuth = ({ app, method, endpoint, userToken }) => {
     const res = await request(app)[method](endpoint);
     expectStandardResponse(res, {
       status: 401,
-      message: 'Access denied',
+      message: 'Authentication required or session expired',
       data: [],
       errors: [],
     });
@@ -20,8 +20,8 @@ self.testAuth = ({ app, method, endpoint, userToken }) => {
       .set('Authorization', 'Bearer invalid-token');
 
     expectStandardResponse(res, {
-      status: 403,
-      message: 'Invalid token',
+      status: 401,
+      message: 'Authentication required or session expired',
       data: [],
       errors: [],
     });
@@ -35,7 +35,7 @@ self.testAuth = ({ app, method, endpoint, userToken }) => {
 
     expectStandardResponse(res, {
       status: 403,
-      message: "You don't have access",
+      message: 'Access denied',
       data: [],
       errors: [],
     });

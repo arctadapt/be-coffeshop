@@ -45,3 +45,47 @@ test('staff catalog remains protected and health check returns readiness', async
   expect((await request(app).get('/v1/product').set('x-merchant-id', a.merchant.id)).status).toBe(401);
   expect((await request(app).get('/health')).status).toBe(200);
 });
+
+test('bestseller curation is merchant-scoped, ordered and protected from customers', async () => {
+ const keys=['CUSTOMER_SANDBOX_PUBLIC_ONLY','CUSTOMER_SANDBOX_MENU_ADMIN_KEY','CUSTOMER_QRIS_SANDBOX_ENABLED','MIDTRANS_ENV'];
+ const previous=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ Object.assign(process.env,{CUSTOMER_SANDBOX_PUBLIC_ONLY:'true',CUSTOMER_SANDBOX_MENU_ADMIN_KEY:'fixture-only-menu-admin-key-not-production',CUSTOMER_QRIS_SANDBOX_ENABLED:'true',MIDTRANS_ENV:'sandbox'});
+ try {
+  const path='/v1/menu/best-sellers';
+  const read=()=>request(app).get(path).set('x-merchant-id',a.merchant.id);
+  const write=(ids,key)=>request(app).put(path).set('x-merchant-id',a.merchant.id).set('Authorization','Bearer '+key).send({product_ids:ids});
+  const key=process.env.CUSTOMER_SANDBOX_MENU_ADMIN_KEY;
+  expect((await write([a.product.id],'wrong')).status).toBe(403);
+  expect((await write([b.product.id],key)).status).toBe(422);
+  expect((await write([a.product.id,a.product.id],key)).status).toBe(422);
+  expect((await write([a.product.id],key)).status).toBe(200);
+  const featured=await read();
+  expect(featured.status).toBe(200);
+  expect(featured.body.data.map(p=>p.id)).toEqual([a.product.id]);
+  expect(featured.body.data[0].recipe).toBeUndefined();
+  expect((await write([],key)).status).toBe(200);
+  expect((await read()).body.data).toEqual([]);
+ } finally {
+  for(const k of keys){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}
+ }
+});
+
+test('demo editors need no shared password and cannot modify another demo or global curation',async()=>{
+ const {randomBytes,createHash}=require('node:crypto');
+ const keys=['CUSTOMER_SANDBOX_PUBLIC_ONLY','CUSTOMER_QRIS_SANDBOX_ENABLED','MIDTRANS_ENV'];
+ const previous=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ Object.assign(process.env,{CUSTOMER_SANDBOX_PUBLIC_ONLY:'true',CUSTOMER_QRIS_SANDBOX_ENABLED:'true',MIDTRANS_ENV:'sandbox'});
+ const secret=randomBytes(32).toString('hex'),scope=createHash('sha256').update(secret).digest('hex').slice(0,32);
+ const other=randomBytes(16).toString('hex');
+ const read=s=>request(app).get('/v1/menu/best-sellers'+(s?'?scope='+s:'')).set('x-merchant-id',a.merchant.id);
+ const write=(s,ids,key)=>request(app).put('/v1/menu/demo/best-sellers/'+s).set('x-merchant-id',a.merchant.id).set('Authorization','Bearer '+key).send({product_ids:ids});
+ try{
+  expect((await write(other,[a.product.id],secret)).status).toBe(403);
+  expect((await write(scope,[b.product.id],secret)).status).toBe(422);
+  expect((await write(scope,[a.product.id],secret)).status).toBe(200);
+  expect((await read(scope)).body.data.map(p=>p.id)).toEqual([a.product.id]);
+  expect((await read(other)).body.data).toEqual((await read()).body.data);
+  expect((await write(scope,[],secret)).status).toBe(200);
+  expect((await read(scope)).body.data).toEqual([]);
+ }finally{for(const k of keys){if(previous[k]===undefined)delete process.env[k];else process.env[k]=previous[k];}}
+});

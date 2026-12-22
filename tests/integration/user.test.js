@@ -10,7 +10,8 @@ const {
 } = require('../helpers/database');
 const { generateAccessToken } = require('../helpers/jwt');
 const { expectStandardResponse } = require('../helpers/ExpectStandarResponse');
-const path = require('path');
+const db = require('../../models');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 const { v4 } = require('uuid');
 
 describe('USER API', () => {
@@ -20,7 +21,7 @@ describe('USER API', () => {
     adminToken,
     ownerUser,
     ownerToken,
-    storeStaffRole;
+    storeStaffRole, staff, staffToDelete, extraMerchant;
 
   beforeAll(async () => {
     // create super admin
@@ -39,10 +40,15 @@ describe('USER API', () => {
 
     // get Store Staff Role
     storeStaffRole = await getRole('Store Staff');
+    staff = await seedUserWithRole({rolename:'Store Staff', merchant:newMerchant, subscribe:newSubscribe});
+    staffToDelete = await seedUserWithRole({rolename:'Warehouse Staff', merchant:newMerchant, subscribe:newSubscribe});
+    extraMerchant = await db.merchant.create({merchant_name:'Second branch',logo:'test',address:'test',merchant_type:'Main'});
+    await ownerUser.result.addMerchant(extraMerchant.id);
   });
 
   afterAll(async () => {
     await deleteTableRecord(['user', 'merchant', 'subscribe']);
+    await db.sequelize.close();
   });
 
   describe('GET /user/roles', () => {
@@ -98,7 +104,6 @@ describe('USER API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            type: expect.any(String),
             msg: expect.any(String),
             path: expect.any(String),
             location: expect.any(String),
@@ -120,10 +125,10 @@ describe('USER API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Email has been registerd, please use another email!',
+            msg: 'Invalid field', path: 'email',
           }),
           expect.objectContaining({
-            msg: 'Username has been registerd, please use another username!',
+            msg: 'Invalid field', path: 'userName',
           }),
         ]),
       });
@@ -136,8 +141,8 @@ describe('USER API', () => {
         .field('userName', 'test')
         .field('firstName', 'test')
         .field('lastName', 'test')
-        .field('email', 'test')
-        .field('password', 'test')
+        .field('email', 'new-staff@example.invalid')
+        .field('password', 'fixture-password')
         .field('roleId', v4())
         .attach('photo', '');
 
@@ -147,7 +152,7 @@ describe('USER API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Role not found',
+            msg: 'Invalid field', path: 'roleId',
           }),
         ]),
       });
@@ -160,10 +165,10 @@ describe('USER API', () => {
         .field('userName', 'test')
         .field('firstName', 'test')
         .field('lastName', 'test')
-        .field('email', 'test')
-        .field('password', 'test')
+        .field('email', 'new-staff@example.invalid')
+        .field('password', 'fixture-password')
         .field('roleId', storeStaffRole.id)
-        .attach('photo', path.resolve(__dirname, '../files/dummy.txt'));
+        .attach('photo', Buffer.from('invalid image'), 'bad.png');
 
       expectStandardResponse(res, {
         status: 422,
@@ -171,7 +176,7 @@ describe('USER API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'File type must be jpeg, png, or webp',
+            msg: 'Invalid field', path: 'photo',
           }),
         ]),
       });
@@ -187,7 +192,7 @@ describe('USER API', () => {
         .field('email', 'test@example.com')
         .field('password', '123456')
         .field('roleId', storeStaffRole.id)
-        .attach('photo', path.resolve(__dirname, '../files/dummy.png'));
+        .attach('photo', png, 'fixture.png');
 
       expectStandardResponse(res, {
         status: 201,
@@ -249,15 +254,20 @@ describe('USER API', () => {
 
       expectStandardResponse(res, {
         status: 404,
-        message: 'User not found',
+        message: 'Resource not found',
         data: [],
         errors: [],
       });
     });
 
+    test('owner is not a manageable staff account', async () => {
+      const res = await request(app).get('/v1/user/'+ownerUser.result.id).set('Authorization','Bearer '+ownerToken);
+      expect(res.status).toBe(404);
+    });
+
     test('should get user by id', async () => {
       const res = await request(app)
-        .get(`/v1/user/${ownerUser.result.id}`)
+        .get(`/v1/user/${staff.result.id}`)
         .set('Authorization', `Bearer ${ownerToken}`);
 
       expectStandardResponse(res, {
@@ -290,7 +300,7 @@ describe('USER API', () => {
 
       expectStandardResponse(res, {
         status: 404,
-        message: 'User not found',
+        message: 'Resource not found',
         data: [],
         errors: [],
       });
@@ -298,7 +308,7 @@ describe('USER API', () => {
 
     test('should fail if duplicate email and username', async () => {
       const res = await request(app)
-        .put(`/v1/user/${ownerUser.result.id}`)
+        .put(`/v1/user/${staff.result.id}`)
         .set('Authorization', `Bearer ${ownerToken}`)
         .field('userName', adminUser.result.userName)
         .field('email', adminUser.result.email);
@@ -309,10 +319,10 @@ describe('USER API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Email has been registered, please use another email!',
+            msg: 'Invalid field', path: 'email',
           }),
           expect.objectContaining({
-            msg: 'Username has been registered, please use another username!',
+            msg: 'Invalid field', path: 'userName',
           }),
         ]),
       });
@@ -320,7 +330,7 @@ describe('USER API', () => {
 
     test('should fail if roleId not found', async () => {
       const res = await request(app)
-        .put(`/v1/user/${ownerUser.result.id}`)
+        .put(`/v1/user/${staff.result.id}`)
         .set('Authorization', `Bearer ${ownerToken}`)
         .field('roleId', v4());
 
@@ -330,7 +340,7 @@ describe('USER API', () => {
         data: [],
         errors: expect.arrayContaining([
           expect.objectContaining({
-            msg: 'Role not found',
+            msg: 'Invalid field', path: 'roleId',
           }),
         ]),
       });
@@ -352,7 +362,7 @@ describe('USER API', () => {
 
       expectStandardResponse(res, {
         status: 404,
-        message: 'User not found',
+        message: 'Resource not found',
         data: [],
         errors: [],
       });
@@ -360,7 +370,7 @@ describe('USER API', () => {
 
     test('should delete user by id', async () => {
       const res = await request(app)
-        .delete(`/v1/user/${ownerUser.result.id}`)
+        .delete(`/v1/user/${staffToDelete.result.id}`)
         .set('Authorization', `Bearer ${ownerToken}`);
 
       expectStandardResponse(res, {
@@ -391,20 +401,8 @@ describe('USER API', () => {
         .post(`/v1/user/assign-merchant`)
         .set('Authorization', `Bearer ${ownerToken}`)
         .send({ merchantId: v4(), userId: v4() });
-
-      expectStandardResponse(res, {
-        status: 422,
-        message: 'Validation error',
-        data: [],
-        errors: expect.arrayContaining([
-          expect.objectContaining({
-            msg: 'Merchant not found',
-          }),
-          expect.objectContaining({
-            msg: 'User not found',
-          }),
-        ]),
-      });
+      expect(res.status).toBe(404);
+      expect(res.body.message).toBe('Resource not found');
     });
 
     test('should assign merchant to user', async () => {
@@ -412,8 +410,8 @@ describe('USER API', () => {
         .post(`/v1/user/assign-merchant`)
         .set('Authorization', `Bearer ${ownerToken}`)
         .send({
-          merchantId: ownerUser.result.merchants[0].id,
-          userId: ownerUser.result.id,
+          merchantId: extraMerchant.id,
+          userId: staff.result.id,
         });
 
       expectStandardResponse(res, {
@@ -428,6 +426,8 @@ describe('USER API', () => {
         }),
         errors: [],
       });
+      const memberships=await staff.result.getMerchants();
+      expect(memberships.map(m=>m.id)).toContain(extraMerchant.id);
     });
   });
 });

@@ -19,6 +19,14 @@ const origins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://local
 app.use(cors({ origin: origins, credentials: true, optionsSuccessStatus: 200 }));
 app.use(logRequest);
 app.use(responseMiddleware);
+/* Dedicated public customer sandbox: never expose copied staff/auth endpoints. */
+app.use((req,res,next)=>{
+ if(process.env.CUSTOMER_SANDBOX_PUBLIC_ONLY!=='true')return next();
+ const menu=/^\/v1\/menu\/(best-sellers|categories|products(?:\/[^/]+)?|tables\/[^/]+|demo\/tables\/[^/]+|tables\/[^/]+\/qris\/[^/]+)$/.test(req.path);
+ const payment=/^\/v1\/menu\/tables\/[^/]+\/(quote|qris)$/.test(req.path);
+ if((['GET','HEAD'].includes(req.method)&&(menu||req.path==='/health'||/^\/uploads\/[^/]+$/.test(req.path)))||(req.method==='POST'&&payment)||(req.method==='PUT'&&(req.path==='/v1/menu/best-sellers'||/^\/v1\/menu\/demo\/best-sellers\/[a-f0-9]{32}$/.test(req.path))))return next();
+ return next({status:404});
+});
 app.use((req, res, next) => {
   const origin = req.get('Origin');
   if (origin && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !origins.includes(origin)) return next({ status: 403 });
